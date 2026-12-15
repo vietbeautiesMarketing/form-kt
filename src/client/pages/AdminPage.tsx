@@ -407,15 +407,11 @@ export function AdminPage() {
                   <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
                   <span className="font-medium text-slate-700">{authUser.email}</span>
                 </span>
-                <span
-                  className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                    isAdmin
-                      ? 'bg-orange-100 text-[#D4581F]'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {isAdmin ? 'Admin (Xem tất cả)' : 'Nhân viên (Chỉ xem đơn của tôi)'}
-                </span>
+                {isAdmin && (
+                  <span className="inline-flex rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-[#D4581F]">
+                    Admin
+                  </span>
+                )}
               </div>
             )}
           </div>

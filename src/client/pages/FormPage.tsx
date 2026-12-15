@@ -436,7 +436,7 @@ export function FormPage() {
               type="text"
               value={form.requestCode}
               onChange={(e) => updateField('requestCode', e.target.value)}
-              placeholder="Ví dụ: DC-2026-00123"
+              placeholder="Ví dụ: YCDC000001"
               className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
             />
             {fieldErrors.requestCode && (
@@ -577,7 +577,7 @@ export function FormPage() {
               rows={4}
               value={form.itemsText}
               onChange={(e) => updateField('itemsText', e.target.value)}
-              placeholder={'Ví dụ:\nNồi cơm điện Miyako 1.8L x 1\nBình giữ nhiệt 500ml x 2'}
+              placeholder={'Ví dụ:\nOV2 x1\nTinh dầu khuếch tán Xử nữ x1'}
               className="mt-3 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
             />
             {fieldErrors.itemsText && (
@@ -649,7 +649,7 @@ export function FormPage() {
 
             <div className="mt-4">
               <p className="mb-2 text-xs text-slate-500">
-                Tải lên tối đa {MAX_ATTACHMENTS} tệp (ảnh, PDF, Word, Excel). Tối đa 25 MB / tệp. Ảnh sẽ tự động được nén nhẹ trước khi tải lên.
+                Tải lên tối đa {MAX_ATTACHMENTS} tệp (ảnh, PDF, Word, Excel). Tối đa 25 MB / tệp.
               </p>
 
               <input
