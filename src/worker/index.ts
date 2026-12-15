@@ -5,6 +5,7 @@ import {
   DEPARTMENTS,
   formatDateTimeVn,
   formatDateVn,
+  getDefaultCarrierByDepartment,
   isAllowedMimeType,
   MAX_FILE_SIZE_BYTES,
   REQUEST_STATUSES,
@@ -94,9 +95,9 @@ function buildFilterWhereClause(params: {
   if (q) {
     const like = `%${q}%`;
     conditions.push(
-      '(request_code LIKE ? OR tracking_code LIKE ? OR requester_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR items_text LIKE ? OR shipping_address LIKE ? OR created_by_email LIKE ?)'
+      '(request_code LIKE ? OR shipping_carrier LIKE ? OR tracking_code LIKE ? OR requester_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR items_text LIKE ? OR shipping_address LIKE ? OR created_by_email LIKE ?)'
     );
-    bindings.push(like, like, like, like, like, like, like, like);
+    bindings.push(like, like, like, like, like, like, like, like, like);
   }
 
   if (params.status && (REQUEST_STATUSES as readonly string[]).includes(params.status)) {
@@ -325,6 +326,7 @@ app.post('/api/requests', requireAuth, async (c) => {
 
   const requestId = crypto.randomUUID();
   const now = new Date().toISOString();
+  const defaultCarrier = getDefaultCarrierByDepartment(data.department);
 
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
@@ -332,8 +334,8 @@ app.post('/api/requests', requireAuth, async (c) => {
         id, request_code, requester_name, department,
         customer_name, customer_phone, shipping_address,
         items_text, cod_amount, desired_delivery_date,
-        note_text, status, tracking_code, admin_note, created_by_email, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, ?)`
+        note_text, status, shipping_carrier, tracking_code, admin_note, created_by_email, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '', '', ?, ?, ?)`
     ).bind(
       requestId,
       data.requestCode,
@@ -346,6 +348,7 @@ app.post('/api/requests', requireAuth, async (c) => {
       data.codAmount,
       data.desiredDeliveryDate,
       data.noteText ?? '',
+      defaultCarrier,
       user.email,
       now,
       now
@@ -544,6 +547,10 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
   }
 
   const nextStatus = parsed.data.status ?? existing.status;
+  const nextShippingCarrier =
+    parsed.data.shippingCarrier !== undefined
+      ? parsed.data.shippingCarrier
+      : existing.shipping_carrier || getDefaultCarrierByDepartment(existing.department);
   const nextTrackingCode =
     parsed.data.trackingCode !== undefined
       ? parsed.data.trackingCode
@@ -553,14 +560,15 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
-    'UPDATE packing_requests SET status = ?, tracking_code = ?, admin_note = ?, updated_at = ? WHERE id = ?'
+    'UPDATE packing_requests SET status = ?, shipping_carrier = ?, tracking_code = ?, admin_note = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(nextStatus, nextTrackingCode, nextAdminNote, now, id)
+    .bind(nextStatus, nextShippingCarrier, nextTrackingCode, nextAdminNote, now, id)
     .run();
 
   return c.json({
     ...existing,
     status: nextStatus,
+    shipping_carrier: nextShippingCarrier,
     tracking_code: nextTrackingCode,
     admin_note: nextAdminNote,
     updated_at: now,
@@ -643,6 +651,7 @@ app.get('/api/admin/export.csv', async (c) => {
     'Ngày tạo',
     'Email người tạo',
     'Trạng thái',
+    'Đơn vị vận chuyển',
     'Mã vận đơn',
     'Phòng ban',
     'Người yêu cầu',
@@ -664,6 +673,7 @@ app.get('/api/admin/export.csv', async (c) => {
       formatDateTimeVn(r.created_at),
       r.created_by_email,
       STATUS_LABELS[r.status as RequestStatus] ?? r.status,
+      r.shipping_carrier || getDefaultCarrierByDepartment(r.department),
       r.tracking_code ?? '',
       r.department,
       r.requester_name,

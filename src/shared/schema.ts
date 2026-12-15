@@ -111,8 +111,18 @@ export const createRequestSchema = z.object({
 
 export type CreateRequestInput = z.infer<typeof createRequestSchema>;
 
+export const SHIPPING_CARRIERS = ['J&T', 'ViettelPost', 'Khác'] as const;
+export type ShippingCarrier = (typeof SHIPPING_CARRIERS)[number];
+
+export function getDefaultCarrierByDepartment(department: string): string {
+  if (department === 'Phòng KD2') return 'ViettelPost';
+  if (department === 'Phòng KD1' || department === 'Phòng KDM') return 'J&T';
+  return '';
+}
+
 export const updateRequestSchema = z.object({
   status: z.enum(REQUEST_STATUSES).optional(),
+  shippingCarrier: z.string().trim().max(60, 'Đơn vị vận chuyển tối đa 60 ký tự').optional(),
   trackingCode: z.string().trim().max(120, 'Mã vận đơn tối đa 120 ký tự').optional(),
   adminNote: z.string().trim().max(2000).optional(),
 });
@@ -199,6 +209,7 @@ export interface PackingRequestRecord {
   desired_delivery_date: string;
   note_text: string;
   status: RequestStatus;
+  shipping_carrier: string;
   tracking_code: string;
   admin_note: string;
   created_by_email: string;

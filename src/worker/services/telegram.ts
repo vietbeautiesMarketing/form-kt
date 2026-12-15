@@ -2,6 +2,7 @@ import {
   formatDateTimeVn,
   formatDateVn,
   formatVnd,
+  getDefaultCarrierByDepartment,
   type AttachmentInput,
   type CreateRequestInput,
 } from '../../shared/schema';
@@ -247,11 +248,13 @@ export async function sendNewRequestTelegram(
     .map((line, i) => `  ${i + 1}. ${escapeTelegramHtml(line)}`)
     .join('\n');
 
+  const carrier = getDefaultCarrierByDepartment(data.department);
   const lines = [
     `📦 <b>YÊU CẦU ĐÓNG GÓI MỚI — MIYAKO HOME</b>`,
     ``,
     `• <b>Mã phiếu:</b> <code>${escapeTelegramHtml(data.requestCode)}</code>`,
     `• <b>Phòng ban:</b> ${escapeTelegramHtml(data.department)}`,
+    ...(carrier ? [`• <b>Đơn vị vận chuyển:</b> <b>${escapeTelegramHtml(carrier)}</b>`] : []),
     `• <b>Người yêu cầu:</b> ${escapeTelegramHtml(data.requesterName)}`,
     `• <b>Khách hàng:</b> ${escapeTelegramHtml(data.customerName)}`,
     `• <b>SĐT nhận:</b> ${escapeTelegramHtml(data.customerPhone)}`,
