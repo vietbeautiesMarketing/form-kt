@@ -1,0 +1,751 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  Download,
+  ExternalLink,
+  FileText,
+  FilterX,
+  Loader2,
+  Paperclip,
+  RefreshCw,
+  Search,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  DEPARTMENTS,
+  formatDateTimeVn,
+  formatDateVn,
+  formatFileSize,
+  formatVnd,
+  REQUEST_STATUSES,
+  STATUS_LABELS,
+  type AttachmentRecord,
+  type PackingRequestRecord,
+  type RequestStats,
+  type RequestStatus,
+} from '../../shared/schema';
+
+const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
+  pending: 'bg-amber-100 text-amber-800 border-amber-200',
+  packing: 'bg-blue-100 text-blue-800 border-blue-200',
+  shipped: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
+};
+
+export function AdminPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [adminEmail, setAdminEmail] = useState<string>('');
+  const [q, setQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const [department, setDepartment] = useState('');
+  const [status, setStatus] = useState('');
+  const [dateField, setDateField] = useState<'created_at' | 'desired_delivery_date'>('created_at');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [page, setPage] = useState(1);
+
+  const [items, setItems] = useState<PackingRequestRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [stats, setStats] = useState<RequestStats>({
+    totalCount: 0,
+    pendingCount: 0,
+    packingCount: 0,
+    shippedCount: 0,
+    totalCod: 0,
+  });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Detail modal state
+  const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get('id'));
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailRequest, setDetailRequest] = useState<PackingRequestRecord | null>(null);
+  const [detailAttachments, setDetailAttachments] = useState<AttachmentRecord[]>([]);
+  const [editStatus, setEditStatus] = useState<RequestStatus>('pending');
+  const [editAdminNote, setEditAdminNote] = useState('');
+  const [savingDetail, setSavingDetail] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQ(q);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  useEffect(() => {
+    fetch('/api/admin/me')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { email?: string } | null) => {
+        if (data?.email) setAdminEmail(data.email);
+      })
+      .catch(() => {});
+  }, []);
+
+  const buildFilterQuery = useCallback(() => {
+    const params = new URLSearchParams();
+    if (debouncedQ) params.set('q', debouncedQ);
+    if (department) params.set('department', department);
+    if (status) params.set('status', status);
+    if (dateFrom) params.set('dateFrom', dateFrom);
+    if (dateTo) params.set('dateTo', dateTo);
+    params.set('dateField', dateField);
+    return params;
+  }, [debouncedQ, department, status, dateFrom, dateTo, dateField]);
+
+  const fetchRequests = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const params = buildFilterQuery();
+      params.set('page', String(page));
+      params.set('pageSize', '20');
+      const res = await fetch(`/api/admin/requests?${params.toString()}`);
+      const data = (await res.json()) as {
+        items?: PackingRequestRecord[];
+        total?: number;
+        stats?: RequestStats;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể tải danh sách yêu cầu');
+      }
+      setItems(data.items ?? []);
+      setTotal(data.total ?? 0);
+      if (data.stats) setStats(data.stats);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ');
+    } finally {
+      setLoading(false);
+    }
+  }, [buildFilterQuery, page]);
+
+  useEffect(() => {
+    fetchRequests();
+  }, [fetchRequests]);
+
+  const openDetail = useCallback(
+    async (id: string) => {
+      setSelectedId(id);
+      setSaveMessage(null);
+      setDetailLoading(true);
+      setDetailRequest(null);
+      setDetailAttachments([]);
+
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set('id', id);
+      setSearchParams(nextParams, { replace: true });
+
+      try {
+        const res = await fetch(`/api/admin/requests/${encodeURIComponent(id)}`);
+        const data = (await res.json()) as {
+          request?: PackingRequestRecord;
+          attachments?: AttachmentRecord[];
+          error?: string;
+        };
+        if (!res.ok || !data.request) {
+          throw new Error(data.error || 'Không tìm thấy phiếu');
+        }
+        setDetailRequest(data.request);
+        setDetailAttachments(data.attachments ?? []);
+        setEditStatus(data.request.status);
+        setEditAdminNote(data.request.admin_note || '');
+      } catch (err) {
+        setSaveMessage(err instanceof Error ? err.message : 'Lỗi tải chi tiết phiếu');
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [searchParams, setSearchParams]
+  );
+
+  useEffect(() => {
+    const initialId = searchParams.get('id');
+    if (initialId && !detailRequest && !detailLoading) {
+      openDetail(initialId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function closeDetail() {
+    setSelectedId(null);
+    setDetailRequest(null);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('id');
+    setSearchParams(nextParams, { replace: true });
+  }
+
+  async function handleSaveDetail() {
+    if (!detailRequest) return;
+    setSavingDetail(true);
+    setSaveMessage(null);
+    try {
+      const res = await fetch(`/api/admin/requests/${encodeURIComponent(detailRequest.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: editStatus,
+          adminNote: editAdminNote,
+        }),
+      });
+      const updated = (await res.json()) as PackingRequestRecord & { error?: string };
+      if (!res.ok) {
+        throw new Error(updated.error || 'Không thể lưu cập nhật');
+      }
+      setDetailRequest(updated);
+      setSaveMessage('Đã lưu cập nhật!');
+      fetchRequests();
+    } catch (err) {
+      setSaveMessage(err instanceof Error ? err.message : 'Lỗi cập nhật');
+    } finally {
+      setSavingDetail(false);
+    }
+  }
+
+  function resetFilters() {
+    setQ('');
+    setDebouncedQ('');
+    setDepartment('');
+    setStatus('');
+    setDateFrom('');
+    setDateTo('');
+    setDateField('created_at');
+    setPage(1);
+  }
+
+  const exportUrl = `/api/admin/export.csv?${buildFilterQuery().toString()}`;
+  const totalPages = Math.max(1, Math.ceil(total / 20));
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800">
+      {/* Header */}
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-3 w-3 rounded-full bg-[#E86F33]" />
+              <h1 className="text-lg font-bold text-slate-900 sm:text-xl">
+                Miyako Home — Quản lý Yêu cầu Đóng gói
+              </h1>
+            </div>
+            {adminEmail && (
+              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+                <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                Đăng nhập: <span className="font-medium text-slate-700">{adminEmail}</span>
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Link
+              to="/"
+              target="_blank"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+            >
+              <ExternalLink className="h-4 w-4" />
+              Mở Form Sales
+            </Link>
+            <a
+              href={exportUrl}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#E86F33] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#D4581F] sm:text-sm"
+            >
+              <Download className="h-4 w-4" />
+              Xuất CSV
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+        {/* 4 thẻ thống kê */}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <div className="text-xs font-medium text-slate-500">Tổng số phiếu</div>
+            <div className="mt-1 text-2xl font-bold text-slate-900">{stats.totalCount}</div>
+          </div>
+          <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 shadow-2xs">
+            <div className="text-xs font-medium text-amber-700">Mới tiếp nhận</div>
+            <div className="mt-1 text-2xl font-bold text-amber-800">{stats.pendingCount}</div>
+          </div>
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 shadow-2xs">
+            <div className="text-xs font-medium text-blue-700">Đang đóng gói</div>
+            <div className="mt-1 text-2xl font-bold text-blue-800">{stats.packingCount}</div>
+          </div>
+          <div className="rounded-xl border border-orange-200 bg-orange-50/60 p-4 shadow-2xs">
+            <div className="text-xs font-medium text-[#D4581F]">Tổng tiền COD</div>
+            <div className="mt-1 truncate text-xl font-bold text-[#D4581F] sm:text-2xl">
+              {formatVnd(stats.totalCod)}
+            </div>
+          </div>
+        </div>
+
+        {/* Bộ lọc tìm kiếm */}
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+            <div className="relative md:col-span-4">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Tìm mã phiếu, SĐT, tên KH, hàng hóa..."
+                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-[#E86F33] focus:outline-none"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <select
+                value={department}
+                onChange={(e) => {
+                  setDepartment(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+              >
+                <option value="">Tất cả phòng ban</option>
+                {DEPARTMENTS.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <select
+                value={status}
+                onChange={(e) => {
+                  setStatus(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+              >
+                <option value="">Tất cả trạng thái</option>
+                {REQUEST_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {STATUS_LABELS[s]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2 md:col-span-4">
+              <select
+                value={dateField}
+                onChange={(e) => {
+                  setDateField(e.target.value as 'created_at' | 'desired_delivery_date');
+                  setPage(1);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-[#E86F33] focus:outline-none"
+              >
+                <option value="created_at">Ngày tạo</option>
+                <option value="desired_delivery_date">Ngày giao</option>
+              </select>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-[#E86F33] focus:outline-none"
+                title="Từ ngày"
+              />
+              <span className="text-slate-400">–</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setPage(1);
+                }}
+                className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-[#E86F33] focus:outline-none"
+                title="Đến ngày"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
+            <span>Hiển thị {items.length} / {total} phiếu</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex cursor-pointer items-center gap-1 font-medium text-slate-600 hover:text-slate-900"
+              >
+                <FilterX className="h-3.5 w-3.5" />
+                Xóa bộ lọc
+              </button>
+              <button
+                type="button"
+                onClick={fetchRequests}
+                className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#E86F33] hover:text-[#D4581F]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Làm mới
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        {/* Bảng danh sách */}
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Mã phiếu</th>
+                  <th className="px-4 py-3">Người yêu cầu</th>
+                  <th className="px-4 py-3">Khách hàng / SĐT</th>
+                  <th className="px-4 py-3">COD</th>
+                  <th className="px-4 py-3">Ngày giao</th>
+                  <th className="px-4 py-3">Tệp</th>
+                  <th className="px-4 py-3">Trạng thái</th>
+                  <th className="px-4 py-3">Ngày tạo</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loading ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-12 text-center text-slate-500">
+                      <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#E86F33]" />
+                      <div className="mt-2 text-xs">Đang tải dữ liệu...</div>
+                    </td>
+                  </tr>
+                ) : items.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-4 py-12 text-center text-sm text-slate-500">
+                      Chưa có phiếu yêu cầu nào phù hợp với bộ lọc.
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((item) => (
+                    <tr
+                      key={item.id}
+                      onClick={() => openDetail(item.id)}
+                      className="cursor-pointer transition hover:bg-orange-50/40"
+                    >
+                      <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#D4581F]">
+                        {item.request_code}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{item.requester_name}</div>
+                        <div className="text-xs text-slate-500">{item.department}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{item.customer_name}</div>
+                        <div className="text-xs text-slate-500">{item.customer_phone}</div>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">
+                        {formatVnd(item.cod_amount)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-slate-700">
+                        {formatDateVn(item.desired_delivery_date)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        {(item.attachment_count ?? 0) > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                            <Paperclip className="h-3 w-3" />
+                            {item.attachment_count}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <span
+                          className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                            STATUS_BADGE_CLASSES[item.status]
+                          }`}
+                        >
+                          {STATUS_LABELS[item.status]}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
+                        {formatDateTimeVn(item.created_at)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Phân trang */}
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+              <span>
+                Trang {page} / {totalPages}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="cursor-pointer rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Trước
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="cursor-pointer rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Sau
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* Modal chi tiết phiếu */}
+      {selectedId && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={closeDetail}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Chi tiết phiếu {detailRequest?.request_code || ''}
+                </h2>
+                {detailRequest && (
+                  <p className="text-xs text-slate-500">
+                    Tạo lúc {formatDateTimeVn(detailRequest.created_at)}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={closeDetail}
+                className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6">
+              {detailLoading ? (
+                <div className="py-12 text-center text-slate-500">
+                  <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#E86F33]" />
+                </div>
+              ) : detailRequest ? (
+                <div className="space-y-6">
+                  {/* Thông tin chính */}
+                  <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-sm sm:grid-cols-2">
+                    <div>
+                      <div className="text-xs text-slate-500">Mã phiếu yêu cầu (Misa eShop)</div>
+                      <div className="font-bold text-[#D4581F]">{detailRequest.request_code}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500">Phòng ban / Người yêu cầu</div>
+                      <div className="font-semibold text-slate-900">
+                        {detailRequest.department} — {detailRequest.requester_name}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500">Khách hàng / Người nhận</div>
+                      <div className="font-semibold text-slate-900">{detailRequest.customer_name}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500">SĐT nhận hàng</div>
+                      <div className="font-semibold text-slate-900">{detailRequest.customer_phone}</div>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <div className="text-xs text-slate-500">Địa chỉ giao hàng</div>
+                      <div className="font-medium text-slate-900">{detailRequest.shipping_address}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500">Số tiền thu COD</div>
+                      <div className="text-base font-bold text-[#D4581F]">
+                        {formatVnd(detailRequest.cod_amount)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500">Ngày mong muốn giao</div>
+                      <div className="font-semibold text-slate-900">
+                        {formatDateVn(detailRequest.desired_delivery_date)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Danh sách hàng hóa */}
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                      Tên hàng hóa
+                    </h3>
+                    <ol className="mt-2 list-decimal space-y-1 rounded-xl border border-orange-100 bg-orange-50/40 py-3 pl-8 pr-4 text-sm text-slate-900">
+                      {detailRequest.items_text
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line, idx) => (
+                          <li key={idx}>{line}</li>
+                        ))}
+                    </ol>
+                  </div>
+
+                  {detailRequest.note_text && (
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                        Ghi chú của Sales
+                      </h3>
+                      <p className="mt-1.5 whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-800">
+                        {detailRequest.note_text}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* File đính kèm */}
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                      Hình ảnh & Hồ sơ đính kèm ({detailAttachments.length})
+                    </h3>
+                    {detailAttachments.length === 0 ? (
+                      <p className="mt-2 text-sm text-slate-400">Không có tệp đính kèm.</p>
+                    ) : (
+                      <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {detailAttachments.map((att) => {
+                          const isImage = att.content_type.startsWith('image/');
+                          const fileUrl = `/api/admin/files/${encodeURIComponent(att.id)}`;
+                          return (
+                            <div
+                              key={att.id}
+                              className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-2.5"
+                            >
+                              <div className="flex min-w-0 items-center gap-3">
+                                {isImage ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewImageUrl(fileUrl)}
+                                    className="cursor-pointer overflow-hidden rounded-lg border border-slate-200"
+                                    title="Bấm để phóng to"
+                                  >
+                                    <img
+                                      src={fileUrl}
+                                      alt={att.file_name}
+                                      className="h-12 w-12 object-cover"
+                                    />
+                                  </button>
+                                ) : (
+                                  <FileText className="h-8 w-8 shrink-0 text-slate-500" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="truncate text-sm font-medium text-slate-800">
+                                    {att.file_name}
+                                  </div>
+                                  <div className="text-xs text-slate-500">
+                                    {formatFileSize(att.file_size)}
+                                  </div>
+                                </div>
+                              </div>
+                              <a
+                                href={`${fileUrl}?download=1`}
+                                className="shrink-0 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Tải về
+                              </a>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Cập nhật trạng thái xử lý */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <h3 className="text-sm font-bold text-slate-900">Xử lý nội bộ / Kho</h3>
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600">
+                          Trạng thái phiếu
+                        </label>
+                        <select
+                          value={editStatus}
+                          onChange={(e) => setEditStatus(e.target.value as RequestStatus)}
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                        >
+                          {REQUEST_STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {STATUS_LABELS[s]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-slate-600">
+                          Ghi chú nội bộ
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={editAdminNote}
+                          onChange={(e) => setEditAdminNote(e.target.value)}
+                          placeholder="Ví dụ: Đã giao GHN mã vận đơn..."
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between">
+                      <span className="text-xs font-medium text-emerald-700">{saveMessage}</span>
+                      <button
+                        type="button"
+                        onClick={handleSaveDetail}
+                        disabled={savingDetail}
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-4 py-2 text-sm font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60"
+                      >
+                        {savingDetail && <Loader2 className="h-4 w-4 animate-spin" />}
+                        Lưu cập nhật
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-8 text-center text-sm text-red-600">
+                  {saveMessage || 'Không thể tải thông tin phiếu.'}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox phóng to ảnh */}
+      {previewImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewImageUrl(null)}
+            className="absolute right-4 top-4 cursor-pointer rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
+          >
+            <X className="h-6 w-6" />
+          </button>
+          <img
+            src={previewImageUrl}
+            alt="Preview"
+            className="max-h-[90vh] max-w-full rounded-lg object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

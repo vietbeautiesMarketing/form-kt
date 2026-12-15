@@ -1,0 +1,40 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "miyako-packing-form",
+	"main": "src/worker/index.ts",
+	"compatibility_date": "2025-03-01",
+	"assets": {
+		"directory": "./dist/client",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": [
+			"/api/*"
+		]
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "miyako-packing-db",
+			"database_id": "f08d471d-dadf-4a9e-aca0-442b65386a2b"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "BUCKET",
+			"bucket_name": "miyako-packing-files"
+		},
+		{
+			"bucket_name": "miyako-packing-files",
+			"binding": "miyako_packing_files",
+			"remote": true
+		}
+	],
+	"vars": {
+		"ENVIRONMENT": "development",
+		"APP_BASE_URL": "http://localhost:8787",
+		"TELEGRAM_CHAT_ID": "-5379322312",
+		"TELEGRAM_THREAD_ID": "",
+		"CF_ACCESS_TEAM_DOMAIN": "",
+		"CF_ACCESS_AUD": ""
+	}
+}

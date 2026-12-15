@@ -1,0 +1,660 @@
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  CheckCircle2,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  RotateCcw,
+  Send,
+  Trash2,
+  UploadCloud,
+} from 'lucide-react';
+import {
+  createRequestSchema,
+  DEPARTMENTS,
+  formatDateTimeVn,
+  formatFileSize,
+  isAllowedMimeType,
+  MAX_ATTACHMENTS,
+  MAX_FILE_SIZE_BYTES,
+  type AttachmentInput,
+} from '../../shared/schema';
+import { BrandHeader } from '../components/BrandHeader';
+
+interface UploadedFileItem extends AttachmentInput {
+  previewUrl?: string;
+}
+
+interface FormState {
+  requestCode: string;
+  requesterName: string;
+  department: string;
+  customerName: string;
+  customerPhone: string;
+  shippingAddress: string;
+  itemsText: string;
+  codRaw: string;
+  desiredDeliveryDate: string;
+  noteText: string;
+}
+
+const INITIAL_FORM: FormState = {
+  requestCode: '',
+  requesterName: '',
+  department: '',
+  customerName: '',
+  customerPhone: '',
+  shippingAddress: '',
+  itemsText: '',
+  codRaw: '',
+  desiredDeliveryDate: '',
+  noteText: '',
+};
+
+function formatDigitsWithDots(digitsOnly: string): string {
+  if (!digitsOnly) return '';
+  const num = Number(digitsOnly);
+  if (!Number.isFinite(num)) return digitsOnly;
+  return new Intl.NumberFormat('vi-VN').format(num);
+}
+
+export function FormPage() {
+  const [form, setForm] = useState<FormState>(INITIAL_FORM);
+  const [attachments, setAttachments] = useState<UploadedFileItem[]>([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedResult, setSubmittedResult] = useState<{
+    id: string;
+    requestCode: string;
+    createdAt: string;
+  } | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentsRef = useRef<UploadedFileItem[]>([]);
+  attachmentsRef.current = attachments;
+
+  useEffect(() => {
+    return () => {
+      for (const att of attachmentsRef.current) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
+    };
+  }, []);
+
+  function updateField<K extends keyof FormState>(key: K, value: FormState[K]) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function handleCodChange(e: ChangeEvent<HTMLInputElement>) {
+    const digits = e.target.value.replace(/\D/g, '');
+    setForm((prev) => ({ ...prev, codRaw: digits }));
+    setFieldErrors((prev) => {
+      if (!prev.codAmount) return prev;
+      const next = { ...prev };
+      delete next.codAmount;
+      return next;
+    });
+  }
+
+  async function handleFilesSelected(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setUploadError(null);
+
+    const remainingSlots = MAX_ATTACHMENTS - attachments.length;
+    if (remainingSlots <= 0) {
+      setUploadError(`Chỉ được đính kèm tối đa ${MAX_ATTACHMENTS} tệp.`);
+      return;
+    }
+
+    const files = Array.from(fileList).slice(0, remainingSlots);
+    if (fileList.length > remainingSlots) {
+      setUploadError(`Chỉ nhận thêm ${remainingSlots} tệp (tối đa ${MAX_ATTACHMENTS} tệp).`);
+    }
+
+    for (const file of files) {
+      const contentType = file.type || 'application/octet-stream';
+      if (!isAllowedMimeType(contentType)) {
+        setUploadError(`Tệp "${file.name}" không đúng định dạng hỗ trợ (ảnh, PDF, Word, Excel, TXT/CSV).`);
+        continue;
+      }
+      if (file.size === 0 || file.size > MAX_FILE_SIZE_BYTES) {
+        setUploadError(`Tệp "${file.name}" phải có dung lượng từ 1 B đến 25 MB.`);
+        continue;
+      }
+
+      setUploadingCount((c) => c + 1);
+      try {
+        const res = await fetch('/api/uploads', {
+          method: 'POST',
+          headers: {
+            'Content-Type': contentType,
+            'X-File-Name': encodeURIComponent(file.name),
+          },
+          body: file,
+        });
+
+        const payload = (await res.json()) as Partial<AttachmentInput> & { error?: string };
+        if (!res.ok || !payload.r2Key) {
+          throw new Error(payload.error || `Không thể tải lên tệp "${file.name}"`);
+        }
+
+        const previewUrl = contentType.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+        setAttachments((prev) => [
+          ...prev,
+          {
+            r2Key: payload.r2Key!,
+            fileName: payload.fileName || file.name,
+            contentType: payload.contentType || contentType,
+            fileSize: payload.fileSize || file.size,
+            previewUrl,
+          },
+        ]);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Lỗi tải tệp lên máy chủ');
+      } finally {
+        setUploadingCount((c) => Math.max(0, c - 1));
+      }
+    }
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }
+
+  function removeAttachment(r2Key: string) {
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.r2Key === r2Key);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((a) => a.r2Key !== r2Key);
+    });
+  }
+
+  function handleReset() {
+    for (const att of attachments) {
+      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+    }
+    setForm(INITIAL_FORM);
+    setAttachments([]);
+    setFieldErrors({});
+    setUploadError(null);
+    setSubmitError(null);
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSubmitError(null);
+
+    if (uploadingCount > 0) {
+      setSubmitError('Vui lòng đợi các tệp đính kèm tải lên hoàn tất.');
+      return;
+    }
+
+    const codAmount = form.codRaw === '' ? Number.NaN : Number(form.codRaw);
+    const payload = {
+      requestCode: form.requestCode,
+      requesterName: form.requesterName,
+      department: form.department,
+      customerName: form.customerName,
+      customerPhone: form.customerPhone,
+      shippingAddress: form.shippingAddress,
+      itemsText: form.itemsText,
+      codAmount,
+      desiredDeliveryDate: form.desiredDeliveryDate,
+      noteText: form.noteText,
+      attachments: attachments.map(({ r2Key, fileName, contentType, fileSize }) => ({
+        r2Key,
+        fileName,
+        contentType,
+        fileSize,
+      })),
+    };
+
+    const parsed = createRequestSchema.safeParse(payload);
+    if (!parsed.success) {
+      const errors: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        const key = String(issue.path[0] || '');
+        if (key && !errors[key]) {
+          errors[key] = issue.message;
+        }
+      }
+      setFieldErrors(errors);
+      setSubmitError('Vui lòng kiểm tra lại các thông tin bắt buộc còn thiếu hoặc chưa hợp lệ.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(parsed.data),
+      });
+      const data = (await res.json()) as {
+        id?: string;
+        requestCode?: string;
+        createdAt?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.id) {
+        throw new Error(data.error || 'Không thể gửi yêu cầu. Vui lòng thử lại.');
+      }
+
+      handleReset();
+      setSubmittedResult({
+        id: data.id,
+        requestCode: data.requestCode || parsed.data.requestCode,
+        createdAt: data.createdAt || new Date().toISOString(),
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (submittedResult) {
+    return (
+      <div className="min-h-screen bg-[#FDF4EF] px-4 py-8">
+        <div className="mx-auto max-w-2xl space-y-4">
+          <BrandHeader />
+          <div className="overflow-hidden rounded-xl border border-[#F2D6C8] bg-white shadow-xs">
+            <div className="h-2.5 bg-[#E86F33]" />
+            <div className="p-8 text-center">
+              <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-600" />
+              <h1 className="mt-4 text-2xl font-bold text-slate-900">
+                Đã gửi yêu cầu đóng gói thành công!
+              </h1>
+              <p className="mt-2 text-sm text-slate-600">
+                Thông tin phiếu yêu cầu đã được lưu vào hệ thống và gửi thông báo tới bộ phận xử lý.
+              </p>
+              <div className="mx-auto mt-6 max-w-sm rounded-lg border border-orange-100 bg-orange-50/70 p-4 text-sm">
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Mã phiếu:</span>
+                  <span className="font-bold text-slate-900">{submittedResult.requestCode}</span>
+                </div>
+                <div className="flex justify-between py-1">
+                  <span className="text-slate-500">Thời gian gửi:</span>
+                  <span className="font-medium text-slate-700">
+                    {formatDateTimeVn(submittedResult.createdAt)}
+                  </span>
+                </div>
+              </div>
+              <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSubmittedResult(null)}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#D4581F]"
+                >
+                  Tạo yêu cầu mới
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FDF4EF] px-4 py-6 sm:py-10">
+      <div className="mx-auto max-w-2xl space-y-4">
+        <BrandHeader />
+
+        {/* Tiêu đề Form */}
+        <div className="overflow-hidden rounded-xl border border-[#F2D6C8] bg-white shadow-xs">
+          <div className="h-2.5 bg-[#E86F33]" />
+          <div className="px-6 py-5">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              SALES - TẠO YÊU CẦU ĐÓNG GÓI
+            </h1>
+            <p className="mt-2 text-xs font-medium text-red-600">* Biểu thị câu hỏi bắt buộc</p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          {/* 1. MÃ PHIẾU YÊU CẦU */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.requestCode ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="requestCode" className="block text-sm font-bold text-slate-900">
+              MÃ PHIẾU YÊU CẦU <span className="text-red-600">*</span>
+            </label>
+            <p className="mt-0.5 text-xs italic text-slate-500">
+              (mã yêu cầu điều chuyển từ Misa eShop)
+            </p>
+            <input
+              id="requestCode"
+              type="text"
+              value={form.requestCode}
+              onChange={(e) => updateField('requestCode', e.target.value)}
+              placeholder="Ví dụ: DC-2026-00123"
+              className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+            />
+            {fieldErrors.requestCode && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.requestCode}</p>
+            )}
+          </div>
+
+          {/* 2. HỌ VÀ TÊN NGƯỜI YÊU CẦU */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.requesterName ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="requesterName" className="block text-sm font-bold text-slate-900">
+              HỌ VÀ TÊN NGƯỜI YÊU CẦU <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="requesterName"
+              type="text"
+              value={form.requesterName}
+              onChange={(e) => updateField('requesterName', e.target.value)}
+              placeholder="Nhập họ và tên nhân viên Sales"
+              className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+            />
+            {fieldErrors.requesterName && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.requesterName}</p>
+            )}
+          </div>
+
+          {/* 3. PHÒNG BAN */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.department ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="department" className="block text-sm font-bold text-slate-900">
+              PHÒNG BAN <span className="text-red-600">*</span>
+            </label>
+            <select
+              id="department"
+              value={form.department}
+              onChange={(e) => updateField('department', e.target.value)}
+              className="mt-3 w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
+            >
+              <option value="">-- Chọn phòng ban --</option>
+              {DEPARTMENTS.map((dept) => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </select>
+            {fieldErrors.department && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.department}</p>
+            )}
+          </div>
+
+          {/* 4. HỌ VÀ TÊN KHÁCH HÀNG/ NGƯỜI NHẬN */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.customerName ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="customerName" className="block text-sm font-bold text-slate-900">
+              HỌ VÀ TÊN KHÁCH HÀNG/ NGƯỜI NHẬN <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="customerName"
+              type="text"
+              value={form.customerName}
+              onChange={(e) => updateField('customerName', e.target.value)}
+              placeholder="Nhập tên khách hàng hoặc người nhận hàng"
+              className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+            />
+            {fieldErrors.customerName && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.customerName}</p>
+            )}
+          </div>
+
+          {/* 5. SĐT KHÁCH HÀNG/ NGƯỜI NHẬN */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.customerPhone ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="customerPhone" className="block text-sm font-bold text-slate-900">
+              SĐT KHÁCH HÀNG/ NGƯỜI NHẬN <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="customerPhone"
+              type="tel"
+              inputMode="tel"
+              value={form.customerPhone}
+              onChange={(e) => updateField('customerPhone', e.target.value)}
+              placeholder="Ví dụ: 0901234567"
+              className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+            />
+            {fieldErrors.customerPhone && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.customerPhone}</p>
+            )}
+          </div>
+
+          {/* 6. ĐỊA CHỈ GIAO HÀNG */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.shippingAddress ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="shippingAddress" className="block text-sm font-bold text-slate-900">
+              ĐỊA CHỈ GIAO HÀNG <span className="text-red-600">*</span>
+            </label>
+            <textarea
+              id="shippingAddress"
+              rows={2}
+              value={form.shippingAddress}
+              onChange={(e) => updateField('shippingAddress', e.target.value)}
+              placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành phố"
+              className="mt-3 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
+            />
+            {fieldErrors.shippingAddress && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.shippingAddress}</p>
+            )}
+          </div>
+
+          {/* 7. TÊN HÀNG HÓA */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.itemsText ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="itemsText" className="block text-sm font-bold text-slate-900">
+              TÊN HÀNG HÓA <span className="text-red-600">*</span>
+            </label>
+            <p className="mt-0.5 text-xs italic text-slate-500">
+              (*Lưu ý: Mỗi hàng hóa ghi 1 dòng)
+            </p>
+            <textarea
+              id="itemsText"
+              rows={4}
+              value={form.itemsText}
+              onChange={(e) => updateField('itemsText', e.target.value)}
+              placeholder={'Ví dụ:\nNồi cơm điện Miyako 1.8L x 1\nBình giữ nhiệt 500ml x 2'}
+              className="mt-3 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
+            />
+            {fieldErrors.itemsText && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.itemsText}</p>
+            )}
+          </div>
+
+          {/* 8. SỐ TIỀN THU COD */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.codAmount ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="codAmount" className="block text-sm font-bold text-slate-900">
+              SỐ TIỀN THU COD <span className="text-red-600">*</span>
+            </label>
+            <div className="relative mt-3 max-w-xs">
+              <input
+                id="codAmount"
+                type="text"
+                inputMode="numeric"
+                value={formatDigitsWithDots(form.codRaw)}
+                onChange={handleCodChange}
+                placeholder="0"
+                className="w-full border-b border-slate-300 bg-transparent py-2 pr-12 text-sm font-semibold text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+              />
+              <span className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-500">
+                VNĐ
+              </span>
+            </div>
+            {fieldErrors.codAmount && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.codAmount}</p>
+            )}
+          </div>
+
+          {/* 9. NGÀY MONG MUỐN GIAO */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.desiredDeliveryDate ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <label htmlFor="desiredDeliveryDate" className="block text-sm font-bold text-slate-900">
+              NGÀY MONG MUỐN GIAO <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="desiredDeliveryDate"
+              type="date"
+              value={form.desiredDeliveryDate}
+              onChange={(e) => updateField('desiredDeliveryDate', e.target.value)}
+              className="mt-3 w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
+            />
+            {fieldErrors.desiredDeliveryDate && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.desiredDeliveryDate}</p>
+            )}
+          </div>
+
+          {/* 10. GHI CHÚ (hình ảnh, hồ sơ đính kèm) */}
+          <div className="rounded-xl border border-[#F2D6C8] bg-white p-6 shadow-xs">
+            <div className="block text-sm font-bold text-slate-900">GHI CHÚ</div>
+            <p className="mt-0.5 text-xs italic text-slate-500">(hình ảnh, hồ sơ đính kèm)</p>
+
+            <textarea
+              rows={2}
+              value={form.noteText}
+              onChange={(e) => updateField('noteText', e.target.value)}
+              placeholder="Ghi chú thêm cho bộ phận đóng gói (nếu có)..."
+              className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:bg-white focus:outline-none"
+            />
+
+            <div className="mt-4">
+              <p className="mb-2 text-xs text-slate-500">
+                Tải lên tối đa {MAX_ATTACHMENTS} tệp (ảnh, PDF, Word, Excel). Tối đa 25 MB / tệp.
+              </p>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv"
+                onChange={(e) => handleFilesSelected(e.target.files)}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                disabled={attachments.length >= MAX_ATTACHMENTS || uploadingCount > 0}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-[#1A73E8] shadow-2xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {uploadingCount > 0 ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <UploadCloud className="h-4 w-4" />
+                )}
+                {uploadingCount > 0 ? 'Đang tải tệp lên...' : 'Thêm tệp đính kèm'}
+              </button>
+
+              {uploadError && <p className="mt-2 text-xs text-red-600">{uploadError}</p>}
+
+              {attachments.length > 0 && (
+                <ul className="mt-3 space-y-2">
+                  {attachments.map((att) => (
+                    <li
+                      key={att.r2Key}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        {att.previewUrl ? (
+                          <img
+                            src={att.previewUrl}
+                            alt={att.fileName}
+                            className="h-10 w-10 shrink-0 rounded-md object-cover border border-slate-200"
+                          />
+                        ) : att.contentType.startsWith('image/') ? (
+                          <ImageIcon className="h-6 w-6 shrink-0 text-[#E86F33]" />
+                        ) : (
+                          <FileText className="h-6 w-6 shrink-0 text-slate-500" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-slate-800">
+                            {att.fileName}
+                          </p>
+                          <p className="text-xs text-slate-500">{formatFileSize(att.fileSize)}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeAttachment(att.r2Key)}
+                        className="cursor-pointer rounded-md p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
+                        title="Xóa tệp này"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {submitError && (
+            <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {submitError}
+            </div>
+          )}
+
+          {/* Thanh nút bấm cuối form */}
+          <div className="flex items-center justify-between pt-2">
+            <button
+              type="submit"
+              disabled={submitting || uploadingCount > 0}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#D4581F] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {submitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+              {submitting ? 'Đang gửi...' : 'Gửi yêu cầu'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleReset}
+              disabled={submitting}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-[#E86F33] transition hover:bg-orange-100/60"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Xóa biểu mẫu
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

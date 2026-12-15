@@ -1,0 +1,187 @@
+import { z } from 'zod';
+
+export const DEPARTMENTS = ['Phòng KD1', 'Phòng KD2', 'Phòng KDM'] as const;
+export type Department = (typeof DEPARTMENTS)[number];
+
+export const REQUEST_STATUSES = ['pending', 'packing', 'shipped', 'cancelled'] as const;
+export type RequestStatus = (typeof REQUEST_STATUSES)[number];
+
+export const STATUS_LABELS: Record<RequestStatus, string> = {
+  pending: 'Mới tiếp nhận',
+  packing: 'Đang đóng gói',
+  shipped: 'Đã giao hàng',
+  cancelled: 'Đã hủy',
+};
+
+export const MAX_ATTACHMENTS = 5;
+export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25MB per file
+
+export const ALLOWED_MIME_TYPES = new Set<string>([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/plain',
+  'text/csv',
+]);
+
+export function isAllowedMimeType(mime: string): boolean {
+  const clean = mime.split(';')[0].trim().toLowerCase();
+  return ALLOWED_MIME_TYPES.has(clean);
+}
+
+export const attachmentInputSchema = z.object({
+  r2Key: z
+    .string()
+    .min(1)
+    .max(500)
+    .refine((val) => val.startsWith('uploads/') && !val.includes('..'), {
+      message: 'Đường dẫn file đính kèm không hợp lệ',
+    }),
+  fileName: z.string().trim().min(1).max(255),
+  contentType: z.string().trim().min(1).max(120),
+  fileSize: z.number().int().positive().max(MAX_FILE_SIZE_BYTES),
+});
+
+export type AttachmentInput = z.infer<typeof attachmentInputSchema>;
+
+export const createRequestSchema = z.object({
+  requestCode: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập Mã phiếu yêu cầu')
+    .max(100, 'Mã phiếu yêu cầu tối đa 100 ký tự'),
+  requesterName: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập Họ và tên người yêu cầu')
+    .max(150),
+  department: z.enum(DEPARTMENTS, {
+    errorMap: () => ({ message: 'Vui lòng chọn Phòng ban' }),
+  }),
+  customerName: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập Họ và tên khách hàng / người nhận')
+    .max(150),
+  customerPhone: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập SĐT khách hàng / người nhận')
+    .max(30)
+    .refine(
+      (val) => {
+        const digits = val.replace(/[\s.\-+()]/g, '');
+        return /^\d{9,11}$/.test(digits);
+      },
+      { message: 'Số điện thoại không hợp lệ (cần 9–11 chữ số)' }
+    ),
+  shippingAddress: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập Địa chỉ giao hàng')
+    .max(500),
+  itemsText: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập Tên hàng hóa')
+    .max(5000),
+  codAmount: z
+    .number({ invalid_type_error: 'Số tiền thu COD phải là số' })
+    .int('Số tiền thu COD phải là số nguyên')
+    .min(0, 'Số tiền thu COD không được âm')
+    .max(2_000_000_000, 'Số tiền thu COD vượt quá giới hạn'),
+  desiredDeliveryDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Vui lòng chọn Ngày mong muốn giao hợp lệ'),
+  noteText: z.string().trim().max(2000).optional().default(''),
+  attachments: z
+    .array(attachmentInputSchema)
+    .max(MAX_ATTACHMENTS, `Tối đa ${MAX_ATTACHMENTS} file đính kèm`)
+    .optional()
+    .default([]),
+});
+
+export type CreateRequestInput = z.infer<typeof createRequestSchema>;
+
+export const updateRequestSchema = z.object({
+  status: z.enum(REQUEST_STATUSES).optional(),
+  adminNote: z.string().trim().max(2000).optional(),
+});
+
+export type UpdateRequestInput = z.infer<typeof updateRequestSchema>;
+
+export interface PackingRequestRecord {
+  id: string;
+  request_code: string;
+  requester_name: string;
+  department: Department;
+  customer_name: string;
+  customer_phone: string;
+  shipping_address: string;
+  items_text: string;
+  cod_amount: number;
+  desired_delivery_date: string;
+  note_text: string;
+  status: RequestStatus;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+  attachment_count?: number;
+}
+
+export interface AttachmentRecord {
+  id: string;
+  request_id: string;
+  r2_key: string;
+  file_name: string;
+  content_type: string;
+  file_size: number;
+  created_at: string;
+}
+
+export interface RequestStats {
+  totalCount: number;
+  pendingCount: number;
+  packingCount: number;
+  shippedCount: number;
+  totalCod: number;
+}
+
+export function formatVnd(amount: number): string {
+  return `${new Intl.NumberFormat('vi-VN').format(amount)} đ`;
+}
+
+export function formatDateVn(isoDate: string): string {
+  if (!isoDate) return '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate);
+  if (!match) return isoDate;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+export function formatDateTimeVn(isoDatetime: string): string {
+  if (!isoDatetime) return '';
+  const d = new Date(isoDatetime);
+  if (Number.isNaN(d.getTime())) return isoDatetime;
+  return new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d);
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
