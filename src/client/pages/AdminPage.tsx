@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Check,
@@ -10,10 +10,12 @@ import {
   Loader2,
   LogOut,
   Paperclip,
+  Plus,
   RefreshCw,
   Search,
   Send,
   ShieldCheck,
+  Trash2,
   Truck,
   UserCheck,
   Users,
@@ -57,6 +59,11 @@ export function AdminPage() {
   const [deptStaff, setDeptStaff] = useState<DepartmentStaffSummary[]>([]);
   const [deptStaffLoading, setDeptStaffLoading] = useState(false);
   const [deptStaffError, setDeptStaffError] = useState<string | null>(null);
+  const [deptStaffSuccess, setDeptStaffSuccess] = useState<string | null>(null);
+  const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffDept, setNewStaffDept] = useState<string>(DEPARTMENTS[0]);
+  const [savingStaff, setSavingStaff] = useState(false);
 
   const [testingTelegram, setTestingTelegram] = useState(false);
   const [telegramAlert, setTelegramAlert] = useState<{ ok: boolean; text: string } | null>(null);
@@ -302,6 +309,52 @@ export function AdminPage() {
     }
   }
 
+  async function handleAddDepartmentStaff(e: FormEvent) {
+    e.preventDefault();
+    if (!newStaffEmail.trim()) return;
+    setSavingStaff(true);
+    setDeptStaffError(null);
+    setDeptStaffSuccess(null);
+    try {
+      const targetDept = isManager ? authUser?.department || '' : newStaffDept;
+      const res = await fetch('/api/admin/department-staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: newStaffEmail.trim().toLowerCase(),
+          displayName: newStaffName.trim(),
+          department: targetDept,
+        }),
+      });
+      const data = (await res.json()) as { error?: string; department?: string };
+      if (!res.ok) throw new Error(data.error || 'Không thể thêm nhân viên');
+      setDeptStaffSuccess(`Đã thêm ${newStaffEmail.trim().toLowerCase()} vào ${data.department || targetDept}`);
+      setNewStaffEmail('');
+      setNewStaffName('');
+      await loadDepartmentStaff();
+    } catch (err) {
+      setDeptStaffError(err instanceof Error ? err.message : 'Lỗi thêm nhân viên');
+    } finally {
+      setSavingStaff(false);
+    }
+  }
+
+  async function handleRemoveDepartmentStaff(email: string) {
+    setDeptStaffError(null);
+    setDeptStaffSuccess(null);
+    try {
+      const res = await fetch(`/api/admin/department-staff/${encodeURIComponent(email)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Không thể gỡ nhân viên');
+      setDeptStaffSuccess(`Đã gỡ ${email} khỏi danh sách nhân viên phòng`);
+      await loadDepartmentStaff();
+    } catch (err) {
+      setDeptStaffError(err instanceof Error ? err.message : 'Lỗi gỡ nhân viên');
+    }
+  }
+
   async function handleTestTelegram() {
     setTestingTelegram(true);
     setTelegramAlert(null);
@@ -491,8 +544,8 @@ export function AdminPage() {
             </button>
           </div>
         )}
-        {/* 4 thẻ thống kê */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-4">
+        {/* 5 thẻ thống kê */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 sm:gap-4">
           <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-slate-500">Tổng số phiếu</div>
             <div className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl">{stats.totalCount}</div>
@@ -505,7 +558,11 @@ export function AdminPage() {
             <div className="text-xs font-medium text-blue-700">Đang đóng gói</div>
             <div className="mt-1 text-xl font-bold text-blue-800 sm:text-2xl">{stats.packingCount}</div>
           </div>
-          <div className="min-w-0 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5 shadow-2xs sm:p-4">
+          <div className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 shadow-2xs sm:p-4">
+            <div className="text-xs font-medium text-emerald-700">Đã giao hàng</div>
+            <div className="mt-1 text-xl font-bold text-emerald-800 sm:text-2xl">{stats.shippedCount}</div>
+          </div>
+          <div className="col-span-2 min-w-0 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5 shadow-2xs sm:col-span-1 sm:p-4">
             <div className="text-xs font-medium text-[#D4581F]">Tổng tiền COD</div>
             <div className="mt-1 truncate text-base font-bold text-[#D4581F] sm:text-2xl">
               {formatVnd(stats.totalCod)}
@@ -1145,10 +1202,73 @@ export function AdminPage() {
               </button>
             </div>
 
-            <div className="p-4 sm:p-6">
+            <div className="space-y-4 p-4 sm:p-6">
+              {/* Form thêm nhân viên vào phòng ban */}
+              <form
+                onSubmit={handleAddDepartmentStaff}
+                className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+              >
+                <div className="text-xs font-bold text-slate-800">
+                  Thêm nhân viên vào {isManager ? authUser?.department : 'phòng ban'}
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <input
+                    type="email"
+                    required
+                    value={newStaffEmail}
+                    onChange={(e) => setNewStaffEmail(e.target.value)}
+                    placeholder="Gmail nhân viên..."
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={newStaffName}
+                    onChange={(e) => setNewStaffName(e.target.value)}
+                    placeholder="Tên nhân viên (tùy chọn)"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {isAdmin ? (
+                    <select
+                      value={newStaffDept}
+                      onChange={(e) => setNewStaffDept(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                    >
+                      {DEPARTMENTS.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="text-xs text-slate-500">
+                      Phòng ban: <strong>{authUser?.department}</strong>
+                    </span>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingStaff}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#E86F33] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60 sm:text-sm"
+                  >
+                    {savingStaff ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Plus className="h-4 w-4" />
+                    )}
+                    Thêm nhân viên
+                  </button>
+                </div>
+              </form>
+
               {deptStaffError && (
-                <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
                   {deptStaffError}
+                </div>
+              )}
+              {deptStaffSuccess && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                  {deptStaffSuccess}
                 </div>
               )}
               {deptStaffLoading ? (
@@ -1177,17 +1297,29 @@ export function AdminPage() {
                           <span>• {formatVnd(s.totalCod)}</span>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCreatedByEmailFilter(s.email);
-                          setPage(1);
-                          setShowStaffModal(false);
-                        }}
-                        className="shrink-0 cursor-pointer rounded-lg border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-purple-800 hover:bg-purple-100"
-                      >
-                        Xem đơn
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCreatedByEmailFilter(s.email);
+                            setPage(1);
+                            setShowStaffModal(false);
+                          }}
+                          className="cursor-pointer rounded-lg border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-purple-800 hover:bg-purple-100"
+                        >
+                          Xem đơn
+                        </button>
+                        {s.role === 'staff' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDepartmentStaff(s.email)}
+                            className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            title="Gỡ khỏi phòng"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

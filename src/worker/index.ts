@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
   createRequestSchema,
   DEPARTMENTS,
@@ -772,6 +773,96 @@ app.get('/api/admin/department-staff', async (c) => {
 
   const staff = Array.from(map.values()).sort((a, b) => b.requestCount - a.requestCount);
   return c.json({ department: targetDept, staff });
+});
+
+app.post('/api/admin/department-staff', async (c) => {
+  const user = c.get('user');
+  if (user.role !== 'manager' && user.role !== 'admin') {
+    return c.json({ error: 'Bạn không có quyền thêm nhân viên phòng ban' }, 403);
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Dữ liệu không hợp lệ' }, 400);
+  }
+
+  const parsed = z
+    .object({
+      email: z.string().trim().email('Email Google không hợp lệ'),
+      displayName: z.string().trim().max(120).optional().default(''),
+      department: z.string().trim().optional().default(''),
+    })
+    .safeParse(body);
+
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Dữ liệu không hợp lệ' }, 400);
+  }
+
+  const targetDept = user.role === 'manager' ? user.department : parsed.data.department;
+  if (!(DEPARTMENTS as readonly string[]).includes(targetDept)) {
+    return c.json({ error: 'Vui lòng chọn Phòng ban hợp lệ' }, 400);
+  }
+
+  const email = parsed.data.email.toLowerCase();
+  const superAdmins = getSuperAdminEmails(c.env);
+  if (superAdmins.includes(email)) {
+    return c.json({ error: 'Không thể thay đổi quyền của Admin mặc định' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare('SELECT role FROM user_roles WHERE email = ?')
+    .bind(email)
+    .first<{ role: string }>();
+
+  if (existing && (existing.role === 'admin' || existing.role === 'warehouse' || existing.role === 'manager')) {
+    return c.json(
+      { error: `Email này đang giữ quyền "${existing.role}", không thể hạ xuống Nhân viên tại đây` },
+      400
+    );
+  }
+
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO user_roles (email, role, department, display_name, added_by, created_at, updated_at)
+     VALUES (?, 'staff', ?, ?, ?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET
+       role = 'staff',
+       department = excluded.department,
+       display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE user_roles.display_name END,
+       added_by = excluded.added_by,
+       updated_at = excluded.updated_at`
+  )
+    .bind(email, targetDept, parsed.data.displayName, user.email, now, now)
+    .run();
+
+  return c.json({ ok: true, email, department: targetDept }, 201);
+});
+
+app.delete('/api/admin/department-staff/:email', async (c) => {
+  const user = c.get('user');
+  if (user.role !== 'manager' && user.role !== 'admin') {
+    return c.json({ error: 'Bạn không có quyền gỡ nhân viên phòng ban' }, 403);
+  }
+
+  const targetEmail = decodeURIComponent(c.req.param('email') || '').trim().toLowerCase();
+  if (!targetEmail) {
+    return c.json({ error: 'Thiếu email nhân viên' }, 400);
+  }
+
+  if (user.role === 'manager') {
+    await c.env.DB.prepare(
+      "DELETE FROM user_roles WHERE email = ? AND role = 'staff' AND department = ?"
+    )
+      .bind(targetEmail, user.department)
+      .run();
+  } else {
+    await c.env.DB.prepare("DELETE FROM user_roles WHERE email = ? AND role = 'staff'")
+      .bind(targetEmail)
+      .run();
+  }
+
+  return c.json({ ok: true });
 });
 
 // ==========================================
