@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
   createRequestSchema,
   DEPARTMENTS,
@@ -13,7 +14,15 @@ import {
   type PackingRequestRecord,
   type RequestStatus,
 } from '../shared/schema';
-import { requireCloudflareAccess } from './middleware/access';
+import {
+  clearSessionCookie,
+  createSessionCookie,
+  getSuperAdminEmails,
+  requireAdminRole,
+  requireAuth,
+  resolveUserRole,
+  verifyGoogleIdToken,
+} from './middleware/auth';
 import { sendNewRequestTelegram } from './services/telegram';
 import type { AppVariables, Env } from './types';
 
@@ -27,7 +36,6 @@ function sanitizeFileName(name: string): string {
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   const raw = String(value ?? '');
-  // Ngăn chặn CSV formula injection khi mở bằng Excel
   const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
 }
@@ -39,17 +47,23 @@ function buildFilterWhereClause(params: {
   dateFrom?: string;
   dateTo?: string;
   dateField?: string;
+  onlyEmail?: string;
 }): { whereSql: string; bindings: unknown[] } {
   const conditions: string[] = [];
   const bindings: unknown[] = [];
+
+  if (params.onlyEmail) {
+    conditions.push('LOWER(created_by_email) = ?');
+    bindings.push(params.onlyEmail.toLowerCase());
+  }
 
   const q = (params.q ?? '').trim();
   if (q) {
     const like = `%${q}%`;
     conditions.push(
-      '(request_code LIKE ? OR requester_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR items_text LIKE ? OR shipping_address LIKE ?)'
+      '(request_code LIKE ? OR requester_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR items_text LIKE ? OR shipping_address LIKE ? OR created_by_email LIKE ?)'
     );
-    bindings.push(like, like, like, like, like, like);
+    bindings.push(like, like, like, like, like, like, like);
   }
 
   if (params.department && (DEPARTMENTS as readonly string[]).includes(params.department)) {
@@ -71,7 +85,6 @@ function buildFilterWhereClause(params: {
       conditions.push('desired_delivery_date >= ?');
       bindings.push(dateFrom);
     } else {
-      // Quy đổi ngày GMT+7 sang UTC ISO mốc đầu ngày (~17:00 UTC ngày trước)
       const startUtc = new Date(`${dateFrom}T00:00:00+07:00`).toISOString();
       conditions.push('created_at >= ?');
       bindings.push(startUtc);
@@ -93,8 +106,69 @@ function buildFilterWhereClause(params: {
   return { whereSql, bindings };
 }
 
-// 1. Public API: Upload file đính kèm lên R2
-app.post('/api/uploads', async (c) => {
+// ==========================================
+// 1. Auth API (Google Sign-In & Session)
+// ==========================================
+app.get('/api/auth/config', (c) => {
+  return c.json({
+    googleClientId: (c.env.GOOGLE_CLIENT_ID ?? '').trim(),
+  });
+});
+
+app.post('/api/auth/google', async (c) => {
+  const googleClientId = (c.env.GOOGLE_CLIENT_ID ?? '').trim();
+  if (!googleClientId) {
+    return c.json({ error: 'Chưa cấu hình GOOGLE_CLIENT_ID trên máy chủ' }, 500);
+  }
+
+  let body: { credential?: string };
+  try {
+    body = (await c.req.json()) as { credential?: string };
+  } catch {
+    return c.json({ error: 'Dữ liệu gửi lên không hợp lệ' }, 400);
+  }
+
+  const credential = typeof body.credential === 'string' ? body.credential.trim() : '';
+  if (!credential) {
+    return c.json({ error: 'Thiếu Google ID token' }, 400);
+  }
+
+  try {
+    const profile = await verifyGoogleIdToken(credential, googleClientId);
+    const { role, isSuperAdmin } = await resolveUserRole(c.env, profile.email);
+    const isHttps = c.req.url.startsWith('https://');
+    const cookie = await createSessionCookie(c.env, profile, isHttps);
+
+    c.header('Set-Cookie', cookie);
+    return c.json({
+      user: {
+        email: profile.email,
+        name: profile.name,
+        picture: profile.picture,
+        role,
+        isSuperAdmin,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Xác thực Google thất bại';
+    return c.json({ error: message }, 401);
+  }
+});
+
+app.post('/api/auth/logout', (c) => {
+  const isHttps = c.req.url.startsWith('https://');
+  c.header('Set-Cookie', clearSessionCookie(isHttps));
+  return c.json({ ok: true });
+});
+
+app.get('/api/auth/me', requireAuth, (c) => {
+  return c.json({ user: c.get('user') });
+});
+
+// ==========================================
+// 2. Form API (Yêu cầu đăng nhập Google để lưu email người tạo)
+// ==========================================
+app.post('/api/uploads', requireAuth, async (c) => {
   const encodedName = c.req.header('X-File-Name');
   if (!encodedName) {
     return c.json({ error: 'Thiếu header X-File-Name' }, 400);
@@ -156,8 +230,7 @@ app.post('/api/uploads', async (c) => {
   });
 });
 
-// 2. Public API: Gửi phiếu yêu cầu đóng gói
-app.post('/api/requests', async (c) => {
+app.post('/api/requests', requireAuth, async (c) => {
   let body: unknown;
   try {
     body = await c.req.json();
@@ -178,8 +251,8 @@ app.post('/api/requests', async (c) => {
   }
 
   const data = parsed.data;
+  const user = c.get('user');
 
-  // Xác minh toàn bộ file đính kèm thực sự tồn tại trên R2
   for (const att of data.attachments) {
     const obj = await c.env.BUCKET.head(att.r2Key);
     if (!obj) {
@@ -199,8 +272,8 @@ app.post('/api/requests', async (c) => {
         id, request_code, requester_name, department,
         customer_name, customer_phone, shipping_address,
         items_text, cod_amount, desired_delivery_date,
-        note_text, status, admin_note, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?)`
+        note_text, status, admin_note, created_by_email, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?)`
     ).bind(
       requestId,
       data.requestCode,
@@ -213,6 +286,7 @@ app.post('/api/requests', async (c) => {
       data.codAmount,
       data.desiredDeliveryDate,
       data.noteText ?? '',
+      user.email,
       now,
       now
     ),
@@ -242,6 +316,7 @@ app.post('/api/requests', async (c) => {
     sendNewRequestTelegram(c.env, {
       id: requestId,
       createdAt: now,
+      createdByEmail: user.email,
       data,
       attachments: data.attachments,
     }).catch((err) => {
@@ -259,14 +334,18 @@ app.post('/api/requests', async (c) => {
   );
 });
 
-// 3. Admin API: Bảo vệ bởi Cloudflare Access
-app.use('/api/admin/*', requireCloudflareAccess);
+// ==========================================
+// 3. Dashboard / Admin API (Phân quyền Admin vs User thường)
+// ==========================================
+app.use('/api/admin/*', requireAuth);
 
 app.get('/api/admin/me', (c) => {
-  return c.json({ email: c.get('adminEmail') });
+  const user = c.get('user');
+  return c.json({ user, email: user.email });
 });
 
 app.get('/api/admin/requests', async (c) => {
+  const user = c.get('user');
   const q = c.req.query('q');
   const department = c.req.query('department');
   const status = c.req.query('status');
@@ -285,6 +364,7 @@ app.get('/api/admin/requests', async (c) => {
     dateFrom,
     dateTo,
     dateField,
+    onlyEmail: user.role === 'admin' ? undefined : user.email,
   });
 
   const statsRow = await c.env.DB.prepare(
@@ -334,6 +414,7 @@ app.get('/api/admin/requests', async (c) => {
 });
 
 app.get('/api/admin/requests/:id', async (c) => {
+  const user = c.get('user');
   const id = c.req.param('id');
   const request = await c.env.DB.prepare('SELECT * FROM packing_requests WHERE id = ?')
     .bind(id)
@@ -341,6 +422,13 @@ app.get('/api/admin/requests/:id', async (c) => {
 
   if (!request) {
     return c.json({ error: 'Không tìm thấy phiếu yêu cầu' }, 404);
+  }
+
+  if (
+    user.role !== 'admin' &&
+    request.created_by_email.trim().toLowerCase() !== user.email.toLowerCase()
+  ) {
+    return c.json({ error: 'Bạn không có quyền xem phiếu yêu cầu này' }, 403);
   }
 
   const attachmentsResult = await c.env.DB.prepare(
@@ -355,7 +443,7 @@ app.get('/api/admin/requests/:id', async (c) => {
   });
 });
 
-app.patch('/api/admin/requests/:id', async (c) => {
+app.patch('/api/admin/requests/:id', requireAdminRole, async (c) => {
   const id = c.req.param('id');
   let body: unknown;
   try {
@@ -378,7 +466,8 @@ app.patch('/api/admin/requests/:id', async (c) => {
   }
 
   const nextStatus = parsed.data.status ?? existing.status;
-  const nextAdminNote = parsed.data.adminNote !== undefined ? parsed.data.adminNote : existing.admin_note;
+  const nextAdminNote =
+    parsed.data.adminNote !== undefined ? parsed.data.adminNote : existing.admin_note;
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
@@ -396,13 +485,26 @@ app.patch('/api/admin/requests/:id', async (c) => {
 });
 
 app.get('/api/admin/files/:id', async (c) => {
+  const user = c.get('user');
   const id = c.req.param('id');
-  const att = await c.env.DB.prepare('SELECT * FROM request_attachments WHERE id = ?')
+  const att = await c.env.DB.prepare(
+    `SELECT a.*, r.created_by_email
+     FROM request_attachments a
+     JOIN packing_requests r ON r.id = a.request_id
+     WHERE a.id = ?`
+  )
     .bind(id)
-    .first<AttachmentRecord>();
+    .first<AttachmentRecord & { created_by_email: string }>();
 
   if (!att) {
     return c.json({ error: 'Không tìm thấy file đính kèm' }, 404);
+  }
+
+  if (
+    user.role !== 'admin' &&
+    att.created_by_email.trim().toLowerCase() !== user.email.toLowerCase()
+  ) {
+    return c.json({ error: 'Bạn không có quyền truy cập file này' }, 403);
   }
 
   const object = await c.env.BUCKET.get(att.r2_key);
@@ -427,6 +529,7 @@ app.get('/api/admin/files/:id', async (c) => {
 });
 
 app.get('/api/admin/export.csv', async (c) => {
+  const user = c.get('user');
   const { whereSql, bindings } = buildFilterWhereClause({
     q: c.req.query('q'),
     department: c.req.query('department'),
@@ -434,6 +537,7 @@ app.get('/api/admin/export.csv', async (c) => {
     dateFrom: c.req.query('dateFrom'),
     dateTo: c.req.query('dateTo'),
     dateField: c.req.query('dateField'),
+    onlyEmail: user.role === 'admin' ? undefined : user.email,
   });
 
   const rows = await c.env.DB.prepare(
@@ -445,6 +549,7 @@ app.get('/api/admin/export.csv', async (c) => {
   const headerRow = [
     'Mã phiếu yêu cầu',
     'Ngày tạo',
+    'Email người tạo',
     'Trạng thái',
     'Phòng ban',
     'Người yêu cầu',
@@ -464,6 +569,7 @@ app.get('/api/admin/export.csv', async (c) => {
     [
       r.request_code,
       formatDateTimeVn(r.created_at),
+      r.created_by_email,
       STATUS_LABELS[r.status as RequestStatus] ?? r.status,
       r.department,
       r.requester_name,
@@ -491,7 +597,61 @@ app.get('/api/admin/export.csv', async (c) => {
   });
 });
 
-// Fallback cho các route không phải /api/* -> chuyển về Static Assets (SPA)
+// ==========================================
+// 4. Quản lý danh sách Email Admin (chỉ Admin được phép)
+// ==========================================
+app.get('/api/admin/users', requireAdminRole, async (c) => {
+  const superAdmins = getSuperAdminEmails(c.env);
+  const rows = await c.env.DB.prepare(
+    'SELECT email, added_by, created_at FROM admin_users ORDER BY created_at DESC'
+  ).all<{ email: string; added_by: string; created_at: string }>();
+
+  return c.json({
+    superAdmins,
+    admins: rows.results ?? [],
+  });
+});
+
+app.post('/api/admin/users', requireAdminRole, async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Dữ liệu không hợp lệ' }, 400);
+  }
+
+  const parsed = z
+    .object({ email: z.string().trim().email('Email không hợp lệ') })
+    .safeParse(body);
+
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Email không hợp lệ' }, 400);
+  }
+
+  const email = parsed.data.email.toLowerCase();
+  const actor = c.get('user');
+  const now = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    'INSERT OR IGNORE INTO admin_users (email, added_by, created_at) VALUES (?, ?, ?)'
+  )
+    .bind(email, actor.email, now)
+    .run();
+
+  return c.json({ ok: true, email }, 201);
+});
+
+app.delete('/api/admin/users/:email', requireAdminRole, async (c) => {
+  const targetEmail = decodeURIComponent(c.req.param('email') || '').trim().toLowerCase();
+  const superAdmins = getSuperAdminEmails(c.env);
+  if (superAdmins.includes(targetEmail)) {
+    return c.json({ error: 'Không thể xóa Super Admin mặc định từ cấu hình' }, 400);
+  }
+
+  await c.env.DB.prepare('DELETE FROM admin_users WHERE email = ?').bind(targetEmail).run();
+  return c.json({ ok: true });
+});
+
 app.all('*', (c) => {
   return c.env.ASSETS.fetch(c.req.raw);
 });

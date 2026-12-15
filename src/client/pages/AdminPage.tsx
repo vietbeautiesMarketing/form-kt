@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Download,
@@ -6,9 +6,13 @@ import {
   FileText,
   FilterX,
   Loader2,
+  LogOut,
   Paperclip,
+  Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -21,10 +25,12 @@ import {
   REQUEST_STATUSES,
   STATUS_LABELS,
   type AttachmentRecord,
+  type AuthUser,
   type PackingRequestRecord,
   type RequestStats,
   type RequestStatus,
 } from '../../shared/schema';
+import { GoogleLoginCard } from '../components/GoogleLoginCard';
 
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   pending: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -36,7 +42,19 @@ const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
 export function AdminPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [adminEmail, setAdminEmail] = useState<string>('');
+  const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>('checking');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+
+  // Admin role management modal state
+  const [showAdminUsersModal, setShowAdminUsersModal] = useState(false);
+  const [superAdmins, setSuperAdmins] = useState<string[]>([]);
+  const [dynamicAdmins, setDynamicAdmins] = useState<
+    Array<{ email: string; added_by: string; created_at: string }>
+  >([]);
+  const [adminUsersLoading, setAdminUsersLoading] = useState(false);
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [adminUsersError, setAdminUsersError] = useState<string | null>(null);
+  const [addingAdmin, setAddingAdmin] = useState(false);
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [department, setDepartment] = useState('');
@@ -78,12 +96,33 @@ export function AdminPage() {
   }, [q]);
 
   useEffect(() => {
+    let cancelled = false;
     fetch('/api/admin/me')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { email?: string } | null) => {
-        if (data?.email) setAdminEmail(data.email);
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401) {
+          setAuthState('unauthenticated');
+          return;
+        }
+        const data = (await res.json().catch(() => null)) as {
+          user?: AuthUser;
+          email?: string;
+          error?: string;
+        } | null;
+        if (res.ok && data?.user) {
+          setAuthUser(data.user);
+          setAuthState('authenticated');
+        } else {
+          setError(data?.error || 'Không thể kiểm tra trạng thái đăng nhập');
+          setAuthState('unauthenticated');
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setAuthState('unauthenticated');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const buildFilterQuery = useCallback(() => {
@@ -98,6 +137,7 @@ export function AdminPage() {
   }, [debouncedQ, department, status, dateFrom, dateTo, dateField]);
 
   const fetchRequests = useCallback(async () => {
+    if (authState !== 'authenticated') return;
     setLoading(true);
     setError(null);
     try {
@@ -105,6 +145,10 @@ export function AdminPage() {
       params.set('page', String(page));
       params.set('pageSize', '20');
       const res = await fetch(`/api/admin/requests?${params.toString()}`);
+      if (res.status === 401) {
+        setAuthState('unauthenticated');
+        return;
+      }
       const data = (await res.json()) as {
         items?: PackingRequestRecord[];
         total?: number;
@@ -122,11 +166,13 @@ export function AdminPage() {
     } finally {
       setLoading(false);
     }
-  }, [buildFilterQuery, page]);
+  }, [authState, buildFilterQuery, page]);
 
   useEffect(() => {
-    fetchRequests();
-  }, [fetchRequests]);
+    if (authState === 'authenticated') {
+      fetchRequests();
+    }
+  }, [authState, fetchRequests]);
 
   const openDetail = useCallback(
     async (id: string) => {
@@ -164,12 +210,13 @@ export function AdminPage() {
   );
 
   useEffect(() => {
+    if (authState !== 'authenticated') return;
     const initialId = searchParams.get('id');
     if (initialId && !detailRequest && !detailLoading) {
       openDetail(initialId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authState]);
 
   function closeDetail() {
     setSelectedId(null);
@@ -217,8 +264,97 @@ export function AdminPage() {
     setPage(1);
   }
 
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setAuthUser(null);
+    setItems([]);
+    setAuthState('unauthenticated');
+  }
+
+  async function loadAdminUsers() {
+    setAdminUsersLoading(true);
+    setAdminUsersError(null);
+    try {
+      const res = await fetch('/api/admin/users');
+      const data = (await res.json()) as {
+        superAdmins?: string[];
+        admins?: Array<{ email: string; added_by: string; created_at: string }>;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Không tải được danh sách Admin');
+      setSuperAdmins(data.superAdmins ?? []);
+      setDynamicAdmins(data.admins ?? []);
+    } catch (err) {
+      setAdminUsersError(err instanceof Error ? err.message : 'Lỗi tải danh sách Admin');
+    } finally {
+      setAdminUsersLoading(false);
+    }
+  }
+
+  async function handleAddAdminEmail(e: FormEvent) {
+    e.preventDefault();
+    if (!newAdminEmail.trim()) return;
+    setAddingAdmin(true);
+    setAdminUsersError(null);
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: newAdminEmail.trim() }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Không thể thêm email Admin');
+      setNewAdminEmail('');
+      await loadAdminUsers();
+    } catch (err) {
+      setAdminUsersError(err instanceof Error ? err.message : 'Lỗi thêm email Admin');
+    } finally {
+      setAddingAdmin(false);
+    }
+  }
+
+  async function handleRemoveAdminEmail(email: string) {
+    setAdminUsersError(null);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(email)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Không thể xóa email Admin');
+      await loadAdminUsers();
+    } catch (err) {
+      setAdminUsersError(err instanceof Error ? err.message : 'Lỗi xóa email Admin');
+    }
+  }
+
   const exportUrl = `/api/admin/export.csv?${buildFilterQuery().toString()}`;
   const totalPages = Math.max(1, Math.ceil(total / 20));
+  const isAdmin = authUser?.role === 'admin';
+
+  if (authState === 'checking') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FDF4EF]">
+        <div className="text-center text-slate-600">
+          <Loader2 className="mx-auto h-8 w-8 animate-spin text-[#E86F33]" />
+          <p className="mt-2 text-sm">Đang kiểm tra tài khoản Google...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === 'unauthenticated') {
+    return (
+      <GoogleLoginCard
+        title="Quản lý Yêu cầu Đóng gói"
+        subtitle="Đăng nhập bằng tài khoản Google. Tài khoản Admin xem được toàn bộ đơn; tài khoản thường xem được các đơn do chính mình tạo."
+        onLoggedIn={(user) => {
+          setAuthUser(user);
+          setAuthState('authenticated');
+        }}
+        footerLink={{ label: '← Quay lại trang điền Form Sales', href: '/' }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
@@ -229,21 +365,44 @@ export function AdminPage() {
             <div className="flex items-center gap-2">
               <span className="inline-block h-3 w-3 rounded-full bg-[#E86F33]" />
               <h1 className="text-lg font-bold text-slate-900 sm:text-xl">
-                Miyako Home — Quản lý Yêu cầu Đóng gói
+                Miyako Home — {isAdmin ? 'Quản lý Yêu cầu Đóng gói' : 'Đơn Yêu cầu của tôi'}
               </h1>
             </div>
-            {adminEmail && (
-              <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
-                <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
-                Đăng nhập: <span className="font-medium text-slate-700">{adminEmail}</span>
-              </p>
+            {authUser && (
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                <span className="inline-flex items-center gap-1">
+                  <UserCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  <span className="font-medium text-slate-700">{authUser.email}</span>
+                </span>
+                <span
+                  className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    isAdmin
+                      ? 'bg-orange-100 text-[#D4581F]'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {isAdmin ? 'Admin (Xem tất cả)' : 'Nhân viên (Chỉ xem đơn của tôi)'}
+                </span>
+              </div>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdminUsersModal(true);
+                  loadAdminUsers();
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-semibold text-[#D4581F] transition hover:bg-orange-100 sm:text-sm"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Phân quyền Admin
+              </button>
+            )}
             <Link
               to="/"
-              target="_blank"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
             >
               <ExternalLink className="h-4 w-4" />
@@ -256,6 +415,15 @@ export function AdminPage() {
               <Download className="h-4 w-4" />
               Xuất CSV
             </a>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-red-600 sm:text-sm"
+              title="Đăng xuất"
+            >
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Đăng xuất</span>
+            </button>
           </div>
         </div>
       </header>
@@ -583,6 +751,14 @@ export function AdminPage() {
                         {formatDateVn(detailRequest.desired_delivery_date)}
                       </div>
                     </div>
+                    {detailRequest.created_by_email && (
+                      <div className="sm:col-span-2">
+                        <div className="text-xs text-slate-500">Email Google tạo đơn</div>
+                        <div className="font-medium text-slate-800">
+                          {detailRequest.created_by_email}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Danh sách hàng hóa */}
@@ -668,56 +844,184 @@ export function AdminPage() {
                     )}
                   </div>
 
-                  {/* Cập nhật trạng thái xử lý */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                    <h3 className="text-sm font-bold text-slate-900">Xử lý nội bộ / Kho</h3>
-                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div>
-                        <label className="block text-xs font-medium text-slate-600">
-                          Trạng thái phiếu
-                        </label>
-                        <select
-                          value={editStatus}
-                          onChange={(e) => setEditStatus(e.target.value as RequestStatus)}
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                  {/* Cập nhật trạng thái xử lý (Admin chỉnh sửa, User thường chỉ xem) */}
+                  {isAdmin ? (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                      <h3 className="text-sm font-bold text-slate-900">Xử lý nội bộ / Kho</h3>
+                      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600">
+                            Trạng thái phiếu
+                          </label>
+                          <select
+                            value={editStatus}
+                            onChange={(e) => setEditStatus(e.target.value as RequestStatus)}
+                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                          >
+                            {REQUEST_STATUSES.map((s) => (
+                              <option key={s} value={s}>
+                                {STATUS_LABELS[s]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-medium text-slate-600">
+                            Ghi chú nội bộ
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={editAdminNote}
+                            onChange={(e) => setEditAdminNote(e.target.value)}
+                            placeholder="Ví dụ: Đã giao GHN mã vận đơn..."
+                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                      <div className="mt-3 flex items-center justify-between">
+                        <span className="text-xs font-medium text-emerald-700">{saveMessage}</span>
+                        <button
+                          type="button"
+                          onClick={handleSaveDetail}
+                          disabled={savingDetail}
+                          className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-4 py-2 text-sm font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60"
                         >
-                          {REQUEST_STATUSES.map((s) => (
-                            <option key={s} value={s}>
-                              {STATUS_LABELS[s]}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-xs font-medium text-slate-600">
-                          Ghi chú nội bộ
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={editAdminNote}
-                          onChange={(e) => setEditAdminNote(e.target.value)}
-                          placeholder="Ví dụ: Đã giao GHN mã vận đơn..."
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
-                        />
+                          {savingDetail && <Loader2 className="h-4 w-4 animate-spin" />}
+                          Lưu cập nhật
+                        </button>
                       </div>
                     </div>
-                    <div className="mt-3 flex items-center justify-between">
-                      <span className="text-xs font-medium text-emerald-700">{saveMessage}</span>
-                      <button
-                        type="button"
-                        onClick={handleSaveDetail}
-                        disabled={savingDetail}
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-4 py-2 text-sm font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60"
-                      >
-                        {savingDetail && <Loader2 className="h-4 w-4 animate-spin" />}
-                        Lưu cập nhật
-                      </button>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                        Trạng thái xử lý từ Kho
+                      </h3>
+                      <div className="mt-2 flex items-center gap-2">
+                        <span
+                          className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                            STATUS_BADGE_CLASSES[detailRequest.status]
+                          }`}
+                        >
+                          {STATUS_LABELS[detailRequest.status]}
+                        </span>
+                      </div>
+                      {detailRequest.admin_note && (
+                        <p className="mt-2 text-sm text-slate-700">
+                          <strong>Ghi chú kho:</strong> {detailRequest.admin_note}
+                        </p>
+                      )}
                     </div>
-                  </div>
+                  )}
                 </div>
               ) : (
                 <div className="py-8 text-center text-sm text-red-600">
                   {saveMessage || 'Không thể tải thông tin phiếu.'}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Quản lý quyền Admin */}
+      {showAdminUsersModal && isAdmin && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setShowAdminUsersModal(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Phân quyền Admin</h2>
+                <p className="text-xs text-slate-500">
+                  Các email dưới đây được xem tất cả đơn và cập nhật trạng thái xử lý
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdminUsersModal(false)}
+                className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-6">
+              <form onSubmit={handleAddAdminEmail} className="flex gap-2">
+                <input
+                  type="email"
+                  required
+                  value={newAdminEmail}
+                  onChange={(e) => setNewAdminEmail(e.target.value)}
+                  placeholder="Nhập Gmail cần cấp quyền Admin..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={addingAdmin}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#E86F33] px-4 py-2 text-sm font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60"
+                >
+                  {addingAdmin ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
+                  Cấp quyền
+                </button>
+              </form>
+
+              {adminUsersError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {adminUsersError}
+                </div>
+              )}
+
+              {adminUsersLoading ? (
+                <div className="py-6 text-center">
+                  <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#E86F33]" />
+                </div>
+              ) : (
+                <div className="max-h-72 space-y-2 overflow-y-auto">
+                  {superAdmins.map((email) => (
+                    <div
+                      key={email}
+                      className="flex items-center justify-between rounded-lg border border-orange-200 bg-orange-50/60 px-3 py-2 text-sm"
+                    >
+                      <span className="font-medium text-slate-900">{email}</span>
+                      <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-[#D4581F]">
+                        Admin mặc định
+                      </span>
+                    </div>
+                  ))}
+                  {dynamicAdmins.map((item) => (
+                    <div
+                      key={item.email}
+                      className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    >
+                      <div>
+                        <div className="font-medium text-slate-900">{item.email}</div>
+                        <div className="text-[11px] text-slate-400">
+                          Cấp bởi {item.added_by || 'Admin'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAdminEmail(item.email)}
+                        className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        title="Thu hồi quyền Admin"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                  {superAdmins.length === 0 && dynamicAdmins.length === 0 && (
+                    <p className="py-4 text-center text-xs text-slate-500">
+                      Chưa có email Admin nào được cấu hình.
+                    </p>
+                  )}
                 </div>
               )}
             </div>

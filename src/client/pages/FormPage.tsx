@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import {
   CheckCircle2,
   FileText,
+  FolderKanban,
   Image as ImageIcon,
   Loader2,
+  LogOut,
   RotateCcw,
   Send,
   Trash2,
@@ -18,8 +21,10 @@ import {
   MAX_ATTACHMENTS,
   MAX_FILE_SIZE_BYTES,
   type AttachmentInput,
+  type AuthUser,
 } from '../../shared/schema';
 import { BrandHeader } from '../components/BrandHeader';
+import { GoogleLoginCard } from '../components/GoogleLoginCard';
 
 interface UploadedFileItem extends AttachmentInput {
   previewUrl?: string;
@@ -59,6 +64,8 @@ function formatDigitsWithDots(digitsOnly: string): string {
 }
 
 export function FormPage() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [attachments, setAttachments] = useState<UploadedFileItem[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -77,12 +84,41 @@ export function FormPage() {
   attachmentsRef.current = attachments;
 
   useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/me')
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          const data = (await res.json()) as { user?: AuthUser };
+          if (data.user) {
+            setAuthUser(data.user);
+            setForm((prev) =>
+              prev.requesterName ? prev : { ...prev, requesterName: data.user!.name }
+            );
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       for (const att of attachmentsRef.current) {
         if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
       }
     };
   }, []);
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setAuthUser(null);
+  }
 
   function updateField<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -263,6 +299,31 @@ export function FormPage() {
     }
   }
 
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FDF4EF]">
+        <div className="text-center text-slate-600">
+          <Loader2 className="mx-auto h-8 w-8 animate-spin text-[#E86F33]" />
+          <p className="mt-2 text-sm">Đang kiểm tra tài khoản Google...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <GoogleLoginCard
+        title="SALES - TẠO YÊU CẦU ĐÓNG GÓI"
+        subtitle="Vui lòng đăng nhập bằng tài khoản Google để tạo yêu cầu đóng gói và theo dõi các đơn đã gửi."
+        onLoggedIn={(user) => {
+          setAuthUser(user);
+          setForm((prev) => (prev.requesterName ? prev : { ...prev, requesterName: user.name }));
+        }}
+        footerLink={{ label: 'Vào trang Quản lý / Xem đơn (/admin) →', href: '/admin' }}
+      />
+    );
+  }
+
   if (submittedResult) {
     return (
       <div className="min-h-screen bg-[#FDF4EF] px-4 py-8">
@@ -298,6 +359,13 @@ export function FormPage() {
                 >
                   Tạo yêu cầu mới
                 </button>
+                <Link
+                  to="/admin"
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                >
+                  <FolderKanban className="h-4 w-4" />
+                  Xem đơn đã tạo
+                </Link>
               </div>
             </div>
           </div>
@@ -318,7 +386,29 @@ export function FormPage() {
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
               SALES - TẠO YÊU CẦU ĐÓNG GÓI
             </h1>
-            <p className="mt-2 text-xs font-medium text-red-600">* Biểu thị câu hỏi bắt buộc</p>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-y border-slate-100 py-2.5 text-xs">
+              <div className="text-slate-600">
+                Đang đăng nhập: <span className="font-semibold text-slate-900">{authUser.email}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <Link
+                  to="/admin"
+                  className="inline-flex items-center gap-1 font-semibold text-[#E86F33] hover:underline"
+                >
+                  <FolderKanban className="h-3.5 w-3.5" />
+                  {authUser.role === 'admin' ? 'Trang Quản lý' : 'Đơn của tôi'}
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex cursor-pointer items-center gap-1 font-medium text-slate-500 hover:text-red-600"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Đổi tài khoản
+                </button>
+              </div>
+            </div>
+            <p className="mt-2.5 text-xs font-medium text-red-600">* Biểu thị câu hỏi bắt buộc</p>
           </div>
         </div>
 

@@ -16,6 +16,7 @@ export async function sendNewRequestTelegram(
   record: {
     id: string;
     createdAt: string;
+    createdByEmail?: string;
     data: CreateRequestInput;
     attachments: AttachmentInput[];
   }
@@ -54,6 +55,9 @@ export async function sendNewRequestTelegram(
     `• <b>Tiền thu COD:</b> <b>${escapeTelegramHtml(formatVnd(data.codAmount))}</b>`,
     `• <b>Ngày mong muốn giao:</b> ${escapeTelegramHtml(formatDateVn(data.desiredDeliveryDate))}`,
     `• <b>Đính kèm:</b> ${attachments.length} tệp`,
+    ...(record.createdByEmail
+      ? [`• <b>Email tạo đơn:</b> ${escapeTelegramHtml(record.createdByEmail)}`]
+      : []),
     `• <b>Thời gian tạo:</b> ${escapeTelegramHtml(formatDateTimeVn(record.createdAt))}`,
     ``,
     `<b>Danh sách hàng hóa:</b>`,

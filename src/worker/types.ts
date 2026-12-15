@@ -1,3 +1,5 @@
+import type { AuthUser } from '../shared/schema';
+
 export interface Env {
   DB: D1Database;
   BUCKET: R2Bucket;
@@ -7,10 +9,11 @@ export interface Env {
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
   TELEGRAM_THREAD_ID?: string;
-  CF_ACCESS_TEAM_DOMAIN?: string;
-  CF_ACCESS_AUD?: string;
+  GOOGLE_CLIENT_ID?: string;
+  ADMIN_EMAILS?: string;
+  SESSION_SECRET?: string;
 }
 
 export interface AppVariables {
-  adminEmail: string;
+  user: AuthUser;
 }

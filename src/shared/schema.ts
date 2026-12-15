@@ -118,6 +118,16 @@ export const updateRequestSchema = z.object({
 
 export type UpdateRequestInput = z.infer<typeof updateRequestSchema>;
 
+export type UserRole = 'admin' | 'user';
+
+export interface AuthUser {
+  email: string;
+  name: string;
+  picture?: string;
+  role: UserRole;
+  isSuperAdmin: boolean;
+}
+
 export interface PackingRequestRecord {
   id: string;
   request_code: string;
@@ -132,6 +142,7 @@ export interface PackingRequestRecord {
   note_text: string;
   status: RequestStatus;
   admin_note: string;
+  created_by_email: string;
   created_at: string;
   updated_at: string;
   attachment_count?: number;
