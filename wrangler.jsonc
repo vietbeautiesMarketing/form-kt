@@ -26,7 +26,7 @@
 	],
 	"vars": {
 		"ENVIRONMENT": "production",
-		"APP_BASE_URL": "https://miyako-packing-web.pages.dev",
+		"APP_BASE_URL": "https://packing.vietbeauties.vn",
 		"TELEGRAM_CHAT_ID": "-1005692783845",
 		"TELEGRAM_THREAD_ID": "",
 		"GOOGLE_CLIENT_ID": "1061401883855-aokkjg1mgjj5rntanb0ihroood2fgf9u.apps.googleusercontent.com",
