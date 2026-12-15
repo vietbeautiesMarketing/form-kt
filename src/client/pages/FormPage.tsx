@@ -25,6 +25,7 @@ import {
 } from '../../shared/schema';
 import { BrandHeader } from '../components/BrandHeader';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
+import { compressImageIfNeeded } from '../utils/imageCompress';
 
 interface UploadedFileItem extends AttachmentInput {
   previewUrl?: string;
@@ -157,40 +158,45 @@ export function FormPage() {
     }
 
     for (const file of files) {
-      const contentType = file.type || 'application/octet-stream';
-      if (!isAllowedMimeType(contentType)) {
+      const initialType = file.type || 'application/octet-stream';
+      if (!isAllowedMimeType(initialType)) {
         setUploadError(`Tệp "${file.name}" không đúng định dạng hỗ trợ (ảnh, PDF, Word, Excel, TXT/CSV).`);
-        continue;
-      }
-      if (file.size === 0 || file.size > MAX_FILE_SIZE_BYTES) {
-        setUploadError(`Tệp "${file.name}" phải có dung lượng từ 1 B đến 25 MB.`);
         continue;
       }
 
       setUploadingCount((c) => c + 1);
       try {
+        const uploadFile = await compressImageIfNeeded(file);
+        const contentType = uploadFile.type || initialType;
+
+        if (uploadFile.size === 0 || uploadFile.size > MAX_FILE_SIZE_BYTES) {
+          throw new Error(`Tệp "${uploadFile.name}" phải có dung lượng từ 1 B đến 25 MB.`);
+        }
+
         const res = await fetch('/api/uploads', {
           method: 'POST',
           headers: {
             'Content-Type': contentType,
-            'X-File-Name': encodeURIComponent(file.name),
+            'X-File-Name': encodeURIComponent(uploadFile.name),
           },
-          body: file,
+          body: uploadFile,
         });
 
         const payload = (await res.json()) as Partial<AttachmentInput> & { error?: string };
         if (!res.ok || !payload.r2Key) {
-          throw new Error(payload.error || `Không thể tải lên tệp "${file.name}"`);
+          throw new Error(payload.error || `Không thể tải lên tệp "${uploadFile.name}"`);
         }
 
-        const previewUrl = contentType.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+        const previewUrl = contentType.startsWith('image/')
+          ? URL.createObjectURL(uploadFile)
+          : undefined;
         setAttachments((prev) => [
           ...prev,
           {
             r2Key: payload.r2Key!,
-            fileName: payload.fileName || file.name,
+            fileName: payload.fileName || uploadFile.name,
             contentType: payload.contentType || contentType,
-            fileSize: payload.fileSize || file.size,
+            fileSize: payload.fileSize || uploadFile.size,
             previewUrl,
           },
         ]);
@@ -643,7 +649,7 @@ export function FormPage() {
 
             <div className="mt-4">
               <p className="mb-2 text-xs text-slate-500">
-                Tải lên tối đa {MAX_ATTACHMENTS} tệp (ảnh, PDF, Word, Excel). Tối đa 25 MB / tệp.
+                Tải lên tối đa {MAX_ATTACHMENTS} tệp (ảnh, PDF, Word, Excel). Tối đa 25 MB / tệp. Ảnh sẽ tự động được nén nhẹ trước khi tải lên.
               </p>
 
               <input

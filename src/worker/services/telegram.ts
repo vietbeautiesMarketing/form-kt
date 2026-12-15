@@ -14,6 +14,9 @@ export interface TelegramSendResult {
   error?: string;
 }
 
+const TELEGRAM_PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const TELEGRAM_MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+
 function escapeTelegramHtml(raw: string): string {
   return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -112,6 +115,57 @@ async function broadcastTelegram(
   };
 }
 
+async function sendAttachmentsToChat(
+  token: string,
+  chatId: string,
+  threadId: number | null,
+  requestCode: string,
+  photos: Array<{ fileName: string; contentType: string; buffer: ArrayBuffer }>
+): Promise<void> {
+  if (photos.length === 0) return;
+
+  const caption = `📎 Ảnh đính kèm phiếu <code>${escapeTelegramHtml(requestCode)}</code>`;
+  const form = new FormData();
+  form.append('chat_id', chatId);
+  if (threadId) {
+    form.append('message_thread_id', String(threadId));
+  }
+
+  if (photos.length === 1) {
+    const p = photos[0];
+    form.append('caption', caption);
+    form.append('parse_mode', 'HTML');
+    form.append('photo', new Blob([p.buffer], { type: p.contentType }), p.fileName);
+
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) {
+      console.error(`Gửi ảnh Telegram thất bại (${res.status}):`, await res.text().catch(() => ''));
+    }
+    return;
+  }
+
+  const media = photos.map((_, idx) => ({
+    type: 'photo',
+    media: `attach://photo${idx}`,
+    ...(idx === 0 ? { caption, parse_mode: 'HTML' } : {}),
+  }));
+  form.append('media', JSON.stringify(media));
+  photos.forEach((p, idx) => {
+    form.append(`photo${idx}`, new Blob([p.buffer], { type: p.contentType }), p.fileName);
+  });
+
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendMediaGroup`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    console.error(`Gửi album ảnh Telegram thất bại (${res.status}):`, await res.text().catch(() => ''));
+  }
+}
+
 export async function sendNewRequestTelegram(
   env: Env,
   record: {
@@ -176,6 +230,44 @@ export async function sendNewRequestTelegram(
   if (!out.ok && out.error) {
     console.error('Telegram broadcast error:', out.error);
   }
+
+  // Gửi kèm ảnh đính kèm (nếu có) trực tiếp từ R2 vào các chat đã gửi thành công
+  const token = normalizeBotToken(env.TELEGRAM_BOT_TOKEN);
+  const photoAttachments = attachments.filter(
+    (att) =>
+      TELEGRAM_PHOTO_TYPES.has(att.contentType.split(';')[0].trim().toLowerCase()) &&
+      att.fileSize > 0 &&
+      att.fileSize <= TELEGRAM_MAX_PHOTO_BYTES
+  );
+
+  if (token && photoAttachments.length > 0 && out.results.some((r) => r.ok)) {
+    const loadedPhotos: Array<{ fileName: string; contentType: string; buffer: ArrayBuffer }> = [];
+    for (const att of photoAttachments) {
+      try {
+        const obj = await env.BUCKET.get(att.r2Key);
+        if (!obj) continue;
+        const buffer = await obj.arrayBuffer();
+        loadedPhotos.push({
+          fileName: att.fileName,
+          contentType: att.contentType,
+          buffer,
+        });
+      } catch (err) {
+        console.error(`Lỗi đọc ảnh từ R2 (${att.r2Key}):`, err);
+      }
+    }
+
+    if (loadedPhotos.length > 0) {
+      const threadIdNum = Number((env.TELEGRAM_THREAD_ID ?? '').trim());
+      const threadId = Number.isInteger(threadIdNum) && threadIdNum > 0 ? threadIdNum : null;
+      for (const res of out.results) {
+        if (!res.ok) continue;
+        const targetChatId = res.migratedTo || res.chatId;
+        await sendAttachmentsToChat(token, targetChatId, threadId, data.requestCode, loadedPhotos);
+      }
+    }
+  }
+
   return { ok: out.ok, results: out.results };
 }
 
