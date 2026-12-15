@@ -22,17 +22,12 @@
 		{
 			"binding": "BUCKET",
 			"bucket_name": "miyako-packing-files"
-		},
-		{
-			"bucket_name": "miyako-packing-files",
-			"binding": "miyako_packing_files",
-			"remote": true
 		}
 	],
 	"vars": {
 		"ENVIRONMENT": "production",
 		"APP_BASE_URL": "https://miyako-packing-web.pages.dev",
-		"TELEGRAM_CHAT_ID": "-5379322312",
+		"TELEGRAM_CHAT_ID": "-1005692783845",
 		"TELEGRAM_THREAD_ID": "",
 		"GOOGLE_CLIENT_ID": "1061401883855-aokkjg1mgjj5rntanb0ihroood2fgf9u.apps.googleusercontent.com",
 		"ADMIN_EMAILS": "marketing@vietbeauties.vn"
