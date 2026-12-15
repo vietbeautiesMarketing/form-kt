@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -55,6 +56,8 @@ export function AdminPage() {
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [adminUsersError, setAdminUsersError] = useState<string | null>(null);
   const [addingAdmin, setAddingAdmin] = useState(false);
+  const [testingTelegram, setTestingTelegram] = useState(false);
+  const [telegramAlert, setTelegramAlert] = useState<{ ok: boolean; text: string } | null>(null);
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [department, setDepartment] = useState('');
@@ -327,6 +330,36 @@ export function AdminPage() {
     }
   }
 
+  async function handleTestTelegram() {
+    setTestingTelegram(true);
+    setTelegramAlert(null);
+    try {
+      const res = await fetch('/api/admin/test-telegram', { method: 'POST' });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        results?: Array<{ chatId: string; migratedTo?: string }>;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Gửi thử Telegram thất bại');
+      }
+      const migrated = data.results?.find((r) => r.migratedTo)?.migratedTo;
+      setTelegramAlert({
+        ok: true,
+        text: migrated
+          ? `Đã gửi tin nhắn test! Lưu ý: nhóm Telegram đã nâng cấp sang ID mới (${migrated}), bạn nên cập nhật TELEGRAM_CHAT_ID trong wrangler.jsonc.`
+          : 'Đã gửi tin nhắn test thành công vào nhóm Telegram!',
+      });
+    } catch (err) {
+      setTelegramAlert({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Lỗi kết nối Telegram',
+      });
+    } finally {
+      setTestingTelegram(false);
+    }
+  }
+
   const exportUrl = `/api/admin/export.csv?${buildFilterQuery().toString()}`;
   const totalPages = Math.max(1, Math.ceil(total / 20));
   const isAdmin = authUser?.role === 'admin';
@@ -389,17 +422,32 @@ export function AdminPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAdminUsersModal(true);
-                  loadAdminUsers();
-                }}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-semibold text-[#D4581F] transition hover:bg-orange-100 sm:text-sm"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                Phân quyền Admin
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleTestTelegram}
+                  disabled={testingTelegram}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 sm:text-sm"
+                >
+                  {testingTelegram ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4 text-sky-600" />
+                  )}
+                  Test Telegram
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAdminUsersModal(true);
+                    loadAdminUsers();
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-semibold text-[#D4581F] transition hover:bg-orange-100 sm:text-sm"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  Phân quyền Admin
+                </button>
+              </>
             )}
             <Link
               to="/"
@@ -429,6 +477,24 @@ export function AdminPage() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+        {telegramAlert && (
+          <div
+            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+              telegramAlert.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-red-200 bg-red-50 text-red-700'
+            }`}
+          >
+            <span>{telegramAlert.text}</span>
+            <button
+              type="button"
+              onClick={() => setTelegramAlert(null)}
+              className="cursor-pointer rounded p-1 hover:bg-black/5"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         {/* 4 thẻ thống kê */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">

@@ -23,7 +23,7 @@ import {
   resolveUserRole,
   verifyGoogleIdToken,
 } from './middleware/auth';
-import { sendNewRequestTelegram } from './services/telegram';
+import { sendNewRequestTelegram, sendTestTelegram } from './services/telegram';
 import type { AppVariables, Env } from './types';
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
@@ -650,6 +650,17 @@ app.delete('/api/admin/users/:email', requireAdminRole, async (c) => {
 
   await c.env.DB.prepare('DELETE FROM admin_users WHERE email = ?').bind(targetEmail).run();
   return c.json({ ok: true });
+});
+
+app.post('/api/admin/test-telegram', requireAdminRole, async (c) => {
+  const res = await sendTestTelegram(c.env, c.get('user').email);
+  if (!res.ok) {
+    return c.json(
+      { ok: false, error: res.error || 'Gửi Telegram thất bại', results: res.results },
+      400
+    );
+  }
+  return c.json({ ok: true, results: res.results });
 });
 
 app.all('*', (c) => {
