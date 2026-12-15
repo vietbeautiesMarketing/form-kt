@@ -390,14 +390,14 @@ export function AdminPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
+    <div className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-800">
       {/* Header */}
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
-          <div>
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-3.5 py-3.5 sm:px-6 sm:py-4">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="inline-block h-3 w-3 rounded-full bg-[#E86F33]" />
-              <h1 className="text-lg font-bold text-slate-900 sm:text-xl">
+              <span className="inline-block h-3 w-3 shrink-0 rounded-full bg-[#E86F33]" />
+              <h1 className="text-base font-bold leading-snug text-slate-900 sm:text-xl">
                 Miyako Home — {isAdmin ? 'Quản lý Yêu cầu Đóng gói' : 'Đơn Yêu cầu của tôi'}
               </h1>
             </div>
@@ -472,7 +472,7 @@ export function AdminPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-7xl space-y-4 px-3.5 py-4 sm:space-y-5 sm:px-6 sm:py-6">
         {telegramAlert && (
           <div
             className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
@@ -492,49 +492,49 @@ export function AdminPage() {
           </div>
         )}
         {/* 4 thẻ thống kê */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-4">
+          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-slate-500">Tổng số phiếu</div>
-            <div className="mt-1 text-2xl font-bold text-slate-900">{stats.totalCount}</div>
+            <div className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl">{stats.totalCount}</div>
           </div>
-          <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 shadow-2xs">
+          <div className="min-w-0 rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-amber-700">Mới tiếp nhận</div>
-            <div className="mt-1 text-2xl font-bold text-amber-800">{stats.pendingCount}</div>
+            <div className="mt-1 text-xl font-bold text-amber-800 sm:text-2xl">{stats.pendingCount}</div>
           </div>
-          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 shadow-2xs">
+          <div className="min-w-0 rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-blue-700">Đang đóng gói</div>
-            <div className="mt-1 text-2xl font-bold text-blue-800">{stats.packingCount}</div>
+            <div className="mt-1 text-xl font-bold text-blue-800 sm:text-2xl">{stats.packingCount}</div>
           </div>
-          <div className="rounded-xl border border-orange-200 bg-orange-50/60 p-4 shadow-2xs">
+          <div className="min-w-0 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-[#D4581F]">Tổng tiền COD</div>
-            <div className="mt-1 truncate text-xl font-bold text-[#D4581F] sm:text-2xl">
+            <div className="mt-1 truncate text-base font-bold text-[#D4581F] sm:text-2xl">
               {formatVnd(stats.totalCod)}
             </div>
           </div>
         </div>
 
         {/* Bộ lọc tìm kiếm */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-            <div className="relative md:col-span-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:gap-3 md:grid-cols-12">
+            <div className="relative min-w-0 md:col-span-4">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 placeholder="Tìm mã phiếu, SĐT, tên KH, hàng hóa..."
-                className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-[#E86F33] focus:outline-none"
+                className="w-full min-w-0 rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-[#E86F33] focus:outline-none"
               />
             </div>
 
-            <div className="md:col-span-2">
+            <div className="grid grid-cols-2 gap-2.5 md:col-span-4 md:grid-cols-2">
               <select
                 value={department}
                 onChange={(e) => {
                   setDepartment(e.target.value);
                   setPage(1);
                 }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
               >
                 <option value="">Tất cả phòng ban</option>
                 {DEPARTMENTS.map((d) => (
@@ -543,16 +543,14 @@ export function AdminPage() {
                   </option>
                 ))}
               </select>
-            </div>
 
-            <div className="md:col-span-2">
               <select
                 value={status}
                 onChange={(e) => {
                   setStatus(e.target.value);
                   setPage(1);
                 }}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
               >
                 <option value="">Tất cả trạng thái</option>
                 {REQUEST_STATUSES.map((s) => (
@@ -563,43 +561,44 @@ export function AdminPage() {
               </select>
             </div>
 
-            <div className="flex items-center gap-2 md:col-span-4">
+            <div className="min-w-0 space-y-2 sm:flex sm:items-center sm:gap-2 sm:space-y-0 md:col-span-4">
               <select
                 value={dateField}
                 onChange={(e) => {
                   setDateField(e.target.value as 'created_at' | 'desired_delivery_date');
                   setPage(1);
                 }}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-[#E86F33] focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-[#E86F33] focus:outline-none sm:w-auto sm:shrink-0"
               >
                 <option value="created_at">Ngày tạo</option>
                 <option value="desired_delivery_date">Ngày giao</option>
               </select>
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => {
-                  setDateFrom(e.target.value);
-                  setPage(1);
-                }}
-                className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-[#E86F33] focus:outline-none"
-                title="Từ ngày"
-              />
-              <span className="text-slate-400">–</span>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => {
-                  setDateTo(e.target.value);
-                  setPage(1);
-                }}
-                className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-[#E86F33] focus:outline-none"
-                title="Đến ngày"
-              />
+              <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => {
+                    setDateFrom(e.target.value);
+                    setPage(1);
+                  }}
+                  className="w-full min-w-0 rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-[#E86F33] focus:outline-none"
+                  title="Từ ngày"
+                />
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => {
+                    setDateTo(e.target.value);
+                    setPage(1);
+                  }}
+                  className="w-full min-w-0 rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-[#E86F33] focus:outline-none"
+                  title="Đến ngày"
+                />
+              </div>
             </div>
           </div>
 
-          <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
             <span>Hiển thị {items.length} / {total} phiếu</span>
             <div className="flex items-center gap-3">
               <button
@@ -628,9 +627,68 @@ export function AdminPage() {
           </div>
         )}
 
-        {/* Bảng danh sách */}
+        {/* Danh sách: dạng Thẻ trên điện thoại, dạng Bảng trên máy tính */}
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-          <div className="overflow-x-auto">
+          {/* Mobile Card List */}
+          <div className="divide-y divide-slate-100 md:hidden">
+            {loading ? (
+              <div className="px-4 py-12 text-center text-slate-500">
+                <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#E86F33]" />
+                <div className="mt-2 text-xs">Đang tải dữ liệu...</div>
+              </div>
+            ) : items.length === 0 ? (
+              <div className="px-4 py-12 text-center text-sm text-slate-500">
+                Chưa có phiếu yêu cầu nào phù hợp với bộ lọc.
+              </div>
+            ) : (
+              items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => openDetail(item.id)}
+                  className="block w-full cursor-pointer px-4 py-3.5 text-left transition active:bg-orange-50/60"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-bold text-[#D4581F]">{item.request_code}</span>
+                    <span
+                      className={`inline-flex shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        STATUS_BADGE_CLASSES[item.status]
+                      }`}
+                    >
+                      {STATUS_LABELS[item.status]}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 text-sm font-semibold text-slate-900">
+                    {item.customer_name} • <span className="font-medium text-slate-600">{item.customer_phone}</span>
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-500">
+                    {item.requester_name} ({item.department})
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-900">{formatVnd(item.cod_amount)}</span>
+                      <span className="text-slate-400">•</span>
+                      <span className="text-slate-600">Giao {formatDateVn(item.desired_delivery_date)}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {(item.attachment_count ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                          <Paperclip className="h-3 w-3" />
+                          {item.attachment_count}
+                        </span>
+                      )}
+                      <span className="text-[11px] text-slate-400">
+                        {formatDateTimeVn(item.created_at)}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden overflow-x-auto md:block">
             <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
               <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
