@@ -78,6 +78,9 @@ export function AdminPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [staffPage, setStaffPage] = useState(1);
+  const STAFF_PAGE_SIZE = 8;
 
   const [items, setItems] = useState<PackingRequestRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -162,7 +165,7 @@ export function AdminPage() {
     try {
       const params = buildFilterQuery();
       params.set('page', String(page));
-      params.set('pageSize', '20');
+      params.set('pageSize', String(pageSize));
       const res = await fetch(`/api/admin/requests?${params.toString()}`);
       if (res.status === 401) {
         setAuthState('unauthenticated');
@@ -185,7 +188,7 @@ export function AdminPage() {
     } finally {
       setLoading(false);
     }
-  }, [authState, buildFilterQuery, page]);
+  }, [authState, buildFilterQuery, page, pageSize]);
 
   useEffect(() => {
     if (authState === 'authenticated') {
@@ -309,6 +312,7 @@ export function AdminPage() {
       };
       if (!res.ok) throw new Error(data.error || 'Không tải được danh sách nhân viên');
       setDeptStaff(data.staff ?? []);
+      setStaffPage(1);
     } catch (err) {
       setDeptStaffError(err instanceof Error ? err.message : 'Lỗi tải danh sách nhân viên');
     } finally {
@@ -393,7 +397,26 @@ export function AdminPage() {
   }
 
   const exportUrl = `/api/admin/export.csv?${buildFilterQuery().toString()}`;
-  const totalPages = Math.max(1, Math.ceil(total / 20));
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const endIdx = Math.min(total, page * pageSize);
+
+  const pageNumbers: Array<number | 'ellipsis'> = [];
+  for (let p = 1; p <= totalPages; p++) {
+    if (p === 1 || p === totalPages || Math.abs(p - page) <= 1) {
+      pageNumbers.push(p);
+    } else if (pageNumbers[pageNumbers.length - 1] !== 'ellipsis') {
+      pageNumbers.push('ellipsis');
+    }
+  }
+
+  const staffTotalPages = Math.max(1, Math.ceil(deptStaff.length / STAFF_PAGE_SIZE));
+  const safeStaffPage = Math.min(staffPage, staffTotalPages);
+  const pagedDeptStaff = deptStaff.slice(
+    (safeStaffPage - 1) * STAFF_PAGE_SIZE,
+    safeStaffPage * STAFF_PAGE_SIZE
+  );
+
   const isAdmin = authUser?.role === 'admin';
   const isWarehouse = authUser?.role === 'warehouse';
   const isManager = authUser?.role === 'manager';
@@ -492,7 +515,7 @@ export function AdminPage() {
                 </button>
               </>
             )}
-            {(isManager || isAdmin) && (
+            {isManager && (
               <button
                 type="button"
                 onClick={() => {
@@ -502,7 +525,7 @@ export function AdminPage() {
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-semibold text-purple-800 transition hover:bg-purple-100 sm:text-sm"
               >
                 <Users className="h-4 w-4" />
-                {isManager ? 'Nhân viên phòng tôi' : 'Nhân viên theo phòng'}
+                Nhân viên phòng tôi
               </button>
             )}
             <Link
@@ -898,25 +921,59 @@ export function AdminPage() {
           </div>
 
           {/* Phân trang */}
-          {totalPages > 1 && (
-            <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
-              <span>
-                Trang {page} / {totalPages}
-              </span>
-              <div className="flex gap-2">
+          {total > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  Hiển thị <strong>{startIdx}–{endIdx}</strong> / <strong>{total}</strong> phiếu
+                </span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs focus:border-[#E86F33] focus:outline-none"
+                >
+                  <option value={10}>10 / trang</option>
+                  <option value={20}>20 / trang</option>
+                  <option value={50}>50 / trang</option>
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="cursor-pointer rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Trước
                 </button>
+                {pageNumbers.map((pn, idx) =>
+                  pn === 'ellipsis' ? (
+                    <span key={`e-${idx}`} className="px-1.5 text-slate-400">
+                      ...
+                    </span>
+                  ) : (
+                    <button
+                      key={pn}
+                      type="button"
+                      onClick={() => setPage(pn)}
+                      className={`min-w-[30px] cursor-pointer rounded-md border px-2 py-1.5 font-semibold transition ${
+                        pn === page
+                          ? 'border-[#E86F33] bg-[#E86F33] text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {pn}
+                    </button>
+                  )
+                )}
                 <button
                   type="button"
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="cursor-pointer rounded-md border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Sau
                 </button>
@@ -1232,8 +1289,8 @@ export function AdminPage() {
         <RoleManagerModal open={showRoleModal} onClose={() => setShowRoleModal(false)} />
       )}
 
-      {/* Modal Danh sách nhân viên thuộc phòng ban (Trưởng phòng & Admin) */}
-      {showStaffModal && (isManager || isAdmin) && (
+      {/* Modal Danh sách nhân viên thuộc phòng ban (chỉ Trưởng phòng) */}
+      {showStaffModal && isManager && (
         <div
           className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-2.5 sm:p-4"
           onClick={() => setShowStaffModal(false)}
@@ -1339,7 +1396,7 @@ export function AdminPage() {
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {deptStaff.map((s) => (
+                  {pagedDeptStaff.map((s) => (
                     <div
                       key={`${s.email}-${s.department}`}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
@@ -1380,6 +1437,31 @@ export function AdminPage() {
                       </div>
                     </div>
                   ))}
+                  {staffTotalPages > 1 && (
+                    <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-xs text-slate-600">
+                      <span>
+                        Trang {safeStaffPage} / {staffTotalPages} ({deptStaff.length} nhân viên)
+                      </span>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeStaffPage <= 1}
+                          onClick={() => setStaffPage((p) => Math.max(1, p - 1))}
+                          className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Trước
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeStaffPage >= staffTotalPages}
+                          onClick={() => setStaffPage((p) => Math.min(staffTotalPages, p + 1))}
+                          className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Sau
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

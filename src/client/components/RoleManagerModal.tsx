@@ -77,6 +77,8 @@ export function RoleManagerModal({ open, onClose }: RoleManagerModalProps) {
   const [saving, setSaving] = useState(false);
 
   const [filterTab, setFilterTab] = useState<'all' | UserRole>('all');
+  const [rolePage, setRolePage] = useState(1);
+  const ROLE_PAGE_SIZE = 8;
 
   async function loadUsers() {
     setLoading(true);
@@ -162,7 +164,7 @@ export function RoleManagerModal({ open, onClose }: RoleManagerModalProps) {
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error || 'Không thể xóa phân quyền');
-      setSuccessMsg(`Đã xóa phân quyền của ${targetEmail} (trở về Nhân viên mặc định).`);
+      setSuccessMsg(`Đã thu hồi quyền của ${targetEmail} (tài khoản này sẽ không đăng nhập được nữa).`);
       await loadUsers();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi xóa phân quyền');
@@ -171,6 +173,24 @@ export function RoleManagerModal({ open, onClose }: RoleManagerModalProps) {
 
   const filteredUsers =
     filterTab === 'all' ? users : users.filter((u) => u.role === filterTab);
+
+  const visibleSuperAdmins =
+    filterTab === 'all' || filterTab === 'admin' ? superAdmins : [];
+
+  type CombinedItem =
+    | { kind: 'super'; email: string }
+    | { kind: 'user'; user: UserRoleRecord };
+
+  const combinedList: CombinedItem[] = [
+    ...visibleSuperAdmins.map((sa) => ({ kind: 'super' as const, email: sa })),
+    ...filteredUsers.map((u) => ({ kind: 'user' as const, user: u })),
+  ];
+  const roleTotalPages = Math.max(1, Math.ceil(combinedList.length / ROLE_PAGE_SIZE));
+  const safeRolePage = Math.min(rolePage, roleTotalPages);
+  const pagedRoleItems = combinedList.slice(
+    (safeRolePage - 1) * ROLE_PAGE_SIZE,
+    safeRolePage * ROLE_PAGE_SIZE
+  );
 
   const countsByRole: Record<UserRole, number> = {
     admin: superAdmins.length + users.filter((u) => u.role === 'admin').length,
@@ -312,7 +332,10 @@ export function RoleManagerModal({ open, onClose }: RoleManagerModalProps) {
           <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2.5">
             <button
               type="button"
-              onClick={() => setFilterTab('all')}
+              onClick={() => {
+                setFilterTab('all');
+                setRolePage(1);
+              }}
               className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition ${
                 filterTab === 'all'
                   ? 'bg-slate-800 text-white'
@@ -325,7 +348,10 @@ export function RoleManagerModal({ open, onClose }: RoleManagerModalProps) {
               <button
                 key={r}
                 type="button"
-                onClick={() => setFilterTab(r)}
+                onClick={() => {
+                  setFilterTab(r);
+                  setRolePage(1);
+                }}
                 className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition ${
                   filterTab === r
                     ? 'bg-[#E86F33] text-white'
@@ -343,78 +369,106 @@ export function RoleManagerModal({ open, onClose }: RoleManagerModalProps) {
               <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#E86F33]" />
             </div>
           ) : (
-            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-              {(filterTab === 'all' || filterTab === 'admin') &&
-                superAdmins.map((sa) => (
-                  <div
-                    key={sa}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50/60 px-3.5 py-2.5 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate font-semibold text-slate-900">{sa}</div>
-                      <div className="text-[11px] text-slate-500">Cấu hình mặc định hệ thống</div>
-                    </div>
-                    <span className="shrink-0 rounded-full border border-orange-200 bg-orange-100 px-2.5 py-0.5 text-xs font-semibold text-[#D4581F]">
-                      Admin mặc định
-                    </span>
-                  </div>
-                ))}
-
-              {filteredUsers.map((u) => {
-                const meta = ROLE_META[u.role];
-                return (
-                  <div
-                    key={u.email}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-semibold text-slate-900">
-                          {u.display_name ? `${u.display_name} (${u.email})` : u.email}
+            <>
+              <div className="space-y-2">
+                {pagedRoleItems.map((entry) => {
+                  if (entry.kind === 'super') {
+                    return (
+                      <div
+                        key={entry.email}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50/60 px-3.5 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-slate-900">{entry.email}</div>
+                          <div className="text-[11px] text-slate-500">Cấu hình mặc định hệ thống</div>
+                        </div>
+                        <span className="shrink-0 rounded-full border border-orange-200 bg-orange-100 px-2.5 py-0.5 text-xs font-semibold text-[#D4581F]">
+                          Admin mặc định
                         </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
-                        >
-                          {meta.label}
-                        </span>
-                        {u.department && (
-                          <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                            {u.department}
+                    );
+                  }
+                  const u = entry.user;
+                  const meta = ROLE_META[u.role];
+                  return (
+                    <div
+                      key={u.email}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate font-semibold text-slate-900">
+                            {u.display_name ? `${u.display_name} (${u.email})` : u.email}
                           </span>
-                        )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
+                          >
+                            {meta.label}
+                          </span>
+                          {u.department && (
+                            <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                              {u.department}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(u)}
+                          className="cursor-pointer rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                          title="Sửa quyền"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(u.email)}
+                          className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          title="Xóa phân quyền"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleStartEdit(u)}
-                        className="cursor-pointer rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                        title="Sửa quyền"
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(u.email)}
-                        className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        title="Xóa phân quyền"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
 
-              {filteredUsers.length === 0 &&
-                (filterTab !== 'all' && filterTab !== 'admin' || superAdmins.length === 0) && (
+                {combinedList.length === 0 && (
                   <p className="py-6 text-center text-xs text-slate-500">
-                    Chưa có tài khoản nào trong nhóm này. (Mọi Gmail chưa phân quyền đều mặc định là Nhân viên.)
+                    Chưa có tài khoản nào trong nhóm này. (Chỉ các Gmail được Admin hoặc Trưởng phòng thêm mới được phép đăng nhập.)
                   </p>
                 )}
-            </div>
+              </div>
+
+              {roleTotalPages > 1 && (
+                <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-xs text-slate-600">
+                  <span>
+                    Trang {safeRolePage} / {roleTotalPages} ({combinedList.length} tài khoản)
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeRolePage <= 1}
+                      onClick={() => setRolePage((p) => Math.max(1, p - 1))}
+                      className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Trước
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeRolePage >= roleTotalPages}
+                      onClick={() => setRolePage((p) => Math.min(roleTotalPages, p + 1))}
+                      className="cursor-pointer rounded-md border border-slate-300 px-2.5 py-1 font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Sau
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

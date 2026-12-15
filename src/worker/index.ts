@@ -195,7 +195,16 @@ app.post('/api/auth/google', async (c) => {
 
   try {
     const profile = await verifyGoogleIdToken(credential, googleClientId);
-    const { role, department, isSuperAdmin } = await resolveUserRole(c.env, profile.email);
+    const resolved = await resolveUserRole(c.env, profile.email);
+    if (!resolved) {
+      return c.json(
+        {
+          error: `Tài khoản ${profile.email} chưa được cấp quyền truy cập. Vui lòng liên hệ Admin hoặc Trưởng phòng.`,
+        },
+        403
+      );
+    }
+
     const isHttps = c.req.url.startsWith('https://');
     const cookie = await createSessionCookie(c.env, profile, isHttps);
 
@@ -205,9 +214,9 @@ app.post('/api/auth/google', async (c) => {
         email: profile.email,
         name: profile.name,
         picture: profile.picture,
-        role,
-        department,
-        isSuperAdmin,
+        role: resolved.role,
+        department: resolved.department,
+        isSuperAdmin: resolved.isSuperAdmin,
       },
     });
   } catch (err) {

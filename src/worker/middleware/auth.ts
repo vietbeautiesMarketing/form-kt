@@ -245,7 +245,7 @@ export function getSuperAdminEmails(env: Env): string[] {
 export async function resolveUserRole(
   env: Env,
   email: string
-): Promise<{ role: UserRole; department: string; isSuperAdmin: boolean }> {
+): Promise<{ role: UserRole; department: string; isSuperAdmin: boolean } | null> {
   const normalized = email.trim().toLowerCase();
   const superAdmins = getSuperAdminEmails(env);
   if (superAdmins.includes(normalized)) {
@@ -264,7 +264,7 @@ export async function resolveUserRole(
     };
   }
 
-  return { role: 'staff', department: '', isSuperAdmin: false };
+  return null;
 }
 
 export async function requireAuth(
@@ -319,14 +319,27 @@ export async function requireAuth(
       return c.json({ error: 'Phiên đăng nhập đã hết hạn', requiresAuth: true }, 401);
     }
 
-    const { role, department, isSuperAdmin } = await resolveUserRole(c.env, payload.email);
+    const resolved = await resolveUserRole(c.env, payload.email);
+    if (!resolved) {
+      const isHttps = c.req.url.startsWith('https://');
+      c.header('Set-Cookie', clearSessionCookie(isHttps));
+      return c.json(
+        {
+          error:
+            'Tài khoản chưa được cấp quyền truy cập. Vui lòng liên hệ Admin hoặc Trưởng phòng.',
+          requiresAuth: true,
+        },
+        401
+      );
+    }
+
     const user: AuthUser = {
       email: payload.email.toLowerCase(),
       name: payload.name || payload.email,
       picture: payload.picture,
-      role,
-      department,
-      isSuperAdmin,
+      role: resolved.role,
+      department: resolved.department,
+      isSuperAdmin: resolved.isSuperAdmin,
     };
 
     c.set('user', user);
