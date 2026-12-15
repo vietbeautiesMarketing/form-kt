@@ -93,9 +93,11 @@ export function FormPage() {
           const data = (await res.json()) as { user?: AuthUser };
           if (data.user) {
             setAuthUser(data.user);
-            setForm((prev) =>
-              prev.requesterName ? prev : { ...prev, requesterName: data.user!.name }
-            );
+            setForm((prev) => ({
+              ...prev,
+              requesterName: prev.requesterName || data.user!.name,
+              department: prev.department || data.user!.department || '',
+            }));
           }
         }
       })
@@ -323,7 +325,11 @@ export function FormPage() {
         subtitle="Vui lòng đăng nhập bằng tài khoản Google để tạo yêu cầu đóng gói và theo dõi các đơn đã gửi."
         onLoggedIn={(user) => {
           setAuthUser(user);
-          setForm((prev) => (prev.requesterName ? prev : { ...prev, requesterName: user.name }));
+          setForm((prev) => ({
+            ...prev,
+            requesterName: prev.requesterName || user.name,
+            department: prev.department || user.department || '',
+          }));
         }}
         footerLink={{ label: 'Vào trang Quản lý / Xem đơn (/admin) →', href: '/admin' }}
       />
@@ -402,7 +408,11 @@ export function FormPage() {
                   className="inline-flex items-center gap-1 font-semibold text-[#E86F33] hover:underline"
                 >
                   <FolderKanban className="h-3.5 w-3.5" />
-                  {authUser.role === 'admin' ? 'Trang Quản lý' : 'Đơn của tôi'}
+                  {authUser.role === 'admin' || authUser.role === 'warehouse'
+                    ? 'Trang Quản lý'
+                    : authUser.role === 'manager'
+                      ? 'Đơn phòng tôi'
+                      : 'Đơn của tôi'}
                 </Link>
                 <button
                   type="button"

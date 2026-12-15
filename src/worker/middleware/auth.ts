@@ -1,5 +1,6 @@
 import type { Context, Next } from 'hono';
 import type { AuthUser, UserRole } from '../../shared/schema';
+import { USER_ROLES } from '../../shared/schema';
 import type { AppVariables, Env } from '../types';
 
 const SESSION_COOKIE_NAME = 'miyako_session';
@@ -244,22 +245,26 @@ export function getSuperAdminEmails(env: Env): string[] {
 export async function resolveUserRole(
   env: Env,
   email: string
-): Promise<{ role: UserRole; isSuperAdmin: boolean }> {
+): Promise<{ role: UserRole; department: string; isSuperAdmin: boolean }> {
   const normalized = email.trim().toLowerCase();
   const superAdmins = getSuperAdminEmails(env);
   if (superAdmins.includes(normalized)) {
-    return { role: 'admin', isSuperAdmin: true };
+    return { role: 'admin', department: '', isSuperAdmin: true };
   }
 
-  const row = await env.DB.prepare('SELECT email FROM admin_users WHERE email = ?')
+  const row = await env.DB.prepare('SELECT role, department FROM user_roles WHERE email = ?')
     .bind(normalized)
-    .first<{ email: string }>();
+    .first<{ role: string; department: string }>();
 
-  if (row) {
-    return { role: 'admin', isSuperAdmin: false };
+  if (row && (USER_ROLES as readonly string[]).includes(row.role)) {
+    return {
+      role: row.role as UserRole,
+      department: row.department || '',
+      isSuperAdmin: false,
+    };
   }
 
-  return { role: 'user', isSuperAdmin: false };
+  return { role: 'staff', department: '', isSuperAdmin: false };
 }
 
 export async function requireAuth(
@@ -278,6 +283,7 @@ export async function requireAuth(
         email: 'local-dev@miyakohome.local',
         name: 'Local Dev Admin',
         role: 'admin',
+        department: '',
         isSuperAdmin: true,
       });
       await next();
@@ -313,12 +319,13 @@ export async function requireAuth(
       return c.json({ error: 'Phiên đăng nhập đã hết hạn', requiresAuth: true }, 401);
     }
 
-    const { role, isSuperAdmin } = await resolveUserRole(c.env, payload.email);
+    const { role, department, isSuperAdmin } = await resolveUserRole(c.env, payload.email);
     const user: AuthUser = {
       email: payload.email.toLowerCase(),
       name: payload.name || payload.email,
       picture: payload.picture,
       role,
+      department,
       isSuperAdmin,
     };
 
@@ -336,6 +343,20 @@ export async function requireAdminRole(
   const user = c.get('user');
   if (!user || user.role !== 'admin') {
     return c.json({ error: 'Chỉ tài khoản Admin mới có quyền thực hiện thao tác này' }, 403);
+  }
+  await next();
+}
+
+export async function requireCanUpdateOrders(
+  c: Context<{ Bindings: Env; Variables: AppVariables }>,
+  next: Next
+): Promise<Response | void> {
+  const user = c.get('user');
+  if (!user || (user.role !== 'admin' && user.role !== 'warehouse')) {
+    return c.json(
+      { error: 'Chỉ tài khoản Admin hoặc Kho mới có quyền cập nhật đơn hàng' },
+      403
+    );
   }
   await next();
 }

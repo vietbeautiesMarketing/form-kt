@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  Check,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -8,13 +10,13 @@ import {
   Loader2,
   LogOut,
   Paperclip,
-  Plus,
   RefreshCw,
   Search,
   Send,
   ShieldCheck,
-  Trash2,
+  Truck,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -24,14 +26,17 @@ import {
   formatFileSize,
   formatVnd,
   REQUEST_STATUSES,
+  ROLE_LABELS,
   STATUS_LABELS,
   type AttachmentRecord,
   type AuthUser,
+  type DepartmentStaffSummary,
   type PackingRequestRecord,
   type RequestStats,
   type RequestStatus,
 } from '../../shared/schema';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
+import { RoleManagerModal } from '../components/RoleManagerModal';
 
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   pending: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -46,22 +51,20 @@ export function AdminPage() {
   const [authState, setAuthState] = useState<'checking' | 'unauthenticated' | 'authenticated'>('checking');
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
 
-  // Admin role management modal state
-  const [showAdminUsersModal, setShowAdminUsersModal] = useState(false);
-  const [superAdmins, setSuperAdmins] = useState<string[]>([]);
-  const [dynamicAdmins, setDynamicAdmins] = useState<
-    Array<{ email: string; added_by: string; created_at: string }>
-  >([]);
-  const [adminUsersLoading, setAdminUsersLoading] = useState(false);
-  const [newAdminEmail, setNewAdminEmail] = useState('');
-  const [adminUsersError, setAdminUsersError] = useState<string | null>(null);
-  const [addingAdmin, setAddingAdmin] = useState(false);
+  // Role Manager modal (Admin) & Department Staff modal (Manager)
+  const [showRoleModal, setShowRoleModal] = useState(false);
+  const [showStaffModal, setShowStaffModal] = useState(false);
+  const [deptStaff, setDeptStaff] = useState<DepartmentStaffSummary[]>([]);
+  const [deptStaffLoading, setDeptStaffLoading] = useState(false);
+  const [deptStaffError, setDeptStaffError] = useState<string | null>(null);
+
   const [testingTelegram, setTestingTelegram] = useState(false);
   const [telegramAlert, setTelegramAlert] = useState<{ ok: boolean; text: string } | null>(null);
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [department, setDepartment] = useState('');
   const [status, setStatus] = useState('');
+  const [createdByEmailFilter, setCreatedByEmailFilter] = useState('');
   const [dateField, setDateField] = useState<'created_at' | 'desired_delivery_date'>('created_at');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -85,7 +88,9 @@ export function AdminPage() {
   const [detailRequest, setDetailRequest] = useState<PackingRequestRecord | null>(null);
   const [detailAttachments, setDetailAttachments] = useState<AttachmentRecord[]>([]);
   const [editStatus, setEditStatus] = useState<RequestStatus>('pending');
+  const [editTrackingCode, setEditTrackingCode] = useState('');
   const [editAdminNote, setEditAdminNote] = useState('');
+  const [copiedTracking, setCopiedTracking] = useState(false);
   const [savingDetail, setSavingDetail] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
@@ -133,11 +138,12 @@ export function AdminPage() {
     if (debouncedQ) params.set('q', debouncedQ);
     if (department) params.set('department', department);
     if (status) params.set('status', status);
+    if (createdByEmailFilter) params.set('createdByEmail', createdByEmailFilter);
     if (dateFrom) params.set('dateFrom', dateFrom);
     if (dateTo) params.set('dateTo', dateTo);
     params.set('dateField', dateField);
     return params;
-  }, [debouncedQ, department, status, dateFrom, dateTo, dateField]);
+  }, [debouncedQ, department, status, createdByEmailFilter, dateFrom, dateTo, dateField]);
 
   const fetchRequests = useCallback(async () => {
     if (authState !== 'authenticated') return;
@@ -202,7 +208,9 @@ export function AdminPage() {
         setDetailRequest(data.request);
         setDetailAttachments(data.attachments ?? []);
         setEditStatus(data.request.status);
+        setEditTrackingCode(data.request.tracking_code || '');
         setEditAdminNote(data.request.admin_note || '');
+        setCopiedTracking(false);
       } catch (err) {
         setSaveMessage(err instanceof Error ? err.message : 'Lỗi tải chi tiết phiếu');
       } finally {
@@ -239,6 +247,7 @@ export function AdminPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           status: editStatus,
+          trackingCode: editTrackingCode,
           adminNote: editAdminNote,
         }),
       });
@@ -261,6 +270,7 @@ export function AdminPage() {
     setDebouncedQ('');
     setDepartment('');
     setStatus('');
+    setCreatedByEmailFilter('');
     setDateFrom('');
     setDateTo('');
     setDateField('created_at');
@@ -274,59 +284,21 @@ export function AdminPage() {
     setAuthState('unauthenticated');
   }
 
-  async function loadAdminUsers() {
-    setAdminUsersLoading(true);
-    setAdminUsersError(null);
+  async function loadDepartmentStaff() {
+    setDeptStaffLoading(true);
+    setDeptStaffError(null);
     try {
-      const res = await fetch('/api/admin/users');
+      const res = await fetch('/api/admin/department-staff');
       const data = (await res.json()) as {
-        superAdmins?: string[];
-        admins?: Array<{ email: string; added_by: string; created_at: string }>;
+        staff?: DepartmentStaffSummary[];
         error?: string;
       };
-      if (!res.ok) throw new Error(data.error || 'Không tải được danh sách Admin');
-      setSuperAdmins(data.superAdmins ?? []);
-      setDynamicAdmins(data.admins ?? []);
+      if (!res.ok) throw new Error(data.error || 'Không tải được danh sách nhân viên');
+      setDeptStaff(data.staff ?? []);
     } catch (err) {
-      setAdminUsersError(err instanceof Error ? err.message : 'Lỗi tải danh sách Admin');
+      setDeptStaffError(err instanceof Error ? err.message : 'Lỗi tải danh sách nhân viên');
     } finally {
-      setAdminUsersLoading(false);
-    }
-  }
-
-  async function handleAddAdminEmail(e: FormEvent) {
-    e.preventDefault();
-    if (!newAdminEmail.trim()) return;
-    setAddingAdmin(true);
-    setAdminUsersError(null);
-    try {
-      const res = await fetch('/api/admin/users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: newAdminEmail.trim() }),
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Không thể thêm email Admin');
-      setNewAdminEmail('');
-      await loadAdminUsers();
-    } catch (err) {
-      setAdminUsersError(err instanceof Error ? err.message : 'Lỗi thêm email Admin');
-    } finally {
-      setAddingAdmin(false);
-    }
-  }
-
-  async function handleRemoveAdminEmail(email: string) {
-    setAdminUsersError(null);
-    try {
-      const res = await fetch(`/api/admin/users/${encodeURIComponent(email)}`, {
-        method: 'DELETE',
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Không thể xóa email Admin');
-      await loadAdminUsers();
-    } catch (err) {
-      setAdminUsersError(err instanceof Error ? err.message : 'Lỗi xóa email Admin');
+      setDeptStaffLoading(false);
     }
   }
 
@@ -363,6 +335,9 @@ export function AdminPage() {
   const exportUrl = `/api/admin/export.csv?${buildFilterQuery().toString()}`;
   const totalPages = Math.max(1, Math.ceil(total / 20));
   const isAdmin = authUser?.role === 'admin';
+  const isWarehouse = authUser?.role === 'warehouse';
+  const isManager = authUser?.role === 'manager';
+  const canUpdateOrders = isAdmin || isWarehouse;
 
   if (authState === 'checking') {
     return (
@@ -398,7 +373,12 @@ export function AdminPage() {
             <div className="flex items-center gap-2">
               <span className="inline-block h-3 w-3 shrink-0 rounded-full bg-[#E86F33]" />
               <h1 className="text-base font-bold leading-snug text-slate-900 sm:text-xl">
-                Miyako Home — {isAdmin ? 'Quản lý Yêu cầu Đóng gói' : 'Đơn Yêu cầu của tôi'}
+                Miyako Home —{' '}
+                {isAdmin || isWarehouse
+                  ? 'Quản lý Yêu cầu Đóng gói'
+                  : isManager
+                    ? `Đơn ${authUser?.department || 'Phòng ban'}`
+                    : 'Đơn Yêu cầu của tôi'}
               </h1>
             </div>
             {authUser && (
@@ -410,6 +390,16 @@ export function AdminPage() {
                 {isAdmin && (
                   <span className="inline-flex rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-[#D4581F]">
                     Admin
+                  </span>
+                )}
+                {isWarehouse && (
+                  <span className="inline-flex rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+                    Kho
+                  </span>
+                )}
+                {isManager && (
+                  <span className="inline-flex rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-semibold text-purple-800">
+                    Trưởng phòng · {authUser.department}
                   </span>
                 )}
               </div>
@@ -434,16 +424,26 @@ export function AdminPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowAdminUsersModal(true);
-                    loadAdminUsers();
-                  }}
+                  onClick={() => setShowRoleModal(true)}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-semibold text-[#D4581F] transition hover:bg-orange-100 sm:text-sm"
                 >
                   <ShieldCheck className="h-4 w-4" />
-                  Phân quyền Admin
+                  Phân quyền
                 </button>
               </>
+            )}
+            {(isManager || isAdmin) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStaffModal(true);
+                  loadDepartmentStaff();
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-semibold text-purple-800 transition hover:bg-purple-100 sm:text-sm"
+              >
+                <Users className="h-4 w-4" />
+                {isManager ? 'Nhân viên phòng tôi' : 'Nhân viên theo phòng'}
+              </button>
             )}
             <Link
               to="/"
@@ -522,27 +522,33 @@ export function AdminPage() {
                 type="text"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="Tìm mã phiếu, SĐT, tên KH, hàng hóa..."
+                placeholder="Tìm mã phiếu, mã vận đơn, SĐT, tên KH..."
                 className="w-full min-w-0 rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-[#E86F33] focus:outline-none"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 md:col-span-4 md:grid-cols-2">
-              <select
-                value={department}
-                onChange={(e) => {
-                  setDepartment(e.target.value);
-                  setPage(1);
-                }}
-                className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
-              >
-                <option value="">Tất cả phòng ban</option>
-                {DEPARTMENTS.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
+            <div
+              className={`grid gap-2.5 md:col-span-4 ${
+                isManager ? 'grid-cols-1' : 'grid-cols-2'
+              }`}
+            >
+              {!isManager && (
+                <select
+                  value={department}
+                  onChange={(e) => {
+                    setDepartment(e.target.value);
+                    setPage(1);
+                  }}
+                  className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                >
+                  <option value="">Tất cả phòng ban</option>
+                  {DEPARTMENTS.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <select
                 value={status}
@@ -599,7 +605,24 @@ export function AdminPage() {
           </div>
 
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
-            <span>Hiển thị {items.length} / {total} phiếu</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>Hiển thị {items.length} / {total} phiếu</span>
+              {createdByEmailFilter && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2.5 py-0.5 text-[11px] font-semibold text-purple-800">
+                  Nhân viên: {createdByEmailFilter}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatedByEmailFilter('');
+                      setPage(1);
+                    }}
+                    className="cursor-pointer rounded-full hover:bg-purple-200"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -649,7 +672,15 @@ export function AdminPage() {
                   className="block w-full cursor-pointer px-4 py-3.5 text-left transition active:bg-orange-50/60"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <span className="font-bold text-[#D4581F]">{item.request_code}</span>
+                    <div>
+                      <span className="font-bold text-[#D4581F]">{item.request_code}</span>
+                      {item.tracking_code && (
+                        <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-sky-700">
+                          <Truck className="h-3 w-3" />
+                          {item.tracking_code}
+                        </div>
+                      )}
+                    </div>
                     <span
                       className={`inline-flex shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
                         STATUS_BADGE_CLASSES[item.status]
@@ -723,8 +754,14 @@ export function AdminPage() {
                       onClick={() => openDetail(item.id)}
                       className="cursor-pointer transition hover:bg-orange-50/40"
                     >
-                      <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#D4581F]">
-                        {item.request_code}
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <div className="font-semibold text-[#D4581F]">{item.request_code}</div>
+                        {item.tracking_code && (
+                          <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-sky-700">
+                            <Truck className="h-3 w-3" />
+                            {item.tracking_code}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-slate-900">{item.requester_name}</div>
@@ -964,8 +1001,8 @@ export function AdminPage() {
                     )}
                   </div>
 
-                  {/* Cập nhật trạng thái xử lý (Admin chỉnh sửa, User thường chỉ xem) */}
-                  {isAdmin ? (
+                  {/* Cập nhật trạng thái xử lý & mã vận đơn (Admin / Kho chỉnh sửa; Trưởng phòng / Nhân viên chỉ xem) */}
+                  {canUpdateOrders ? (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
                       <h3 className="text-sm font-bold text-slate-900">Xử lý nội bộ / Kho</h3>
                       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -985,6 +1022,18 @@ export function AdminPage() {
                             ))}
                           </select>
                         </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600">
+                            Mã vận đơn
+                          </label>
+                          <input
+                            type="text"
+                            value={editTrackingCode}
+                            onChange={(e) => setEditTrackingCode(e.target.value)}
+                            placeholder="Ví dụ: GHN-123456789"
+                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                          />
+                        </div>
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-medium text-slate-600">
                             Ghi chú nội bộ
@@ -993,7 +1042,7 @@ export function AdminPage() {
                             rows={2}
                             value={editAdminNote}
                             onChange={(e) => setEditAdminNote(e.target.value)}
-                            placeholder="Ví dụ: Đã giao GHN mã vận đơn..."
+                            placeholder="Ghi chú đóng gói / giao nhận..."
                             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
                           />
                         </div>
@@ -1016,7 +1065,7 @@ export function AdminPage() {
                       <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
                         Trạng thái xử lý từ Kho
                       </h3>
-                      <div className="mt-2 flex items-center gap-2">
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
                         <span
                           className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                             STATUS_BADGE_CLASSES[detailRequest.status]
@@ -1024,6 +1073,26 @@ export function AdminPage() {
                         >
                           {STATUS_LABELS[detailRequest.status]}
                         </span>
+                        {detailRequest.tracking_code && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(detailRequest.tracking_code).catch(() => {});
+                              setCopiedTracking(true);
+                              setTimeout(() => setCopiedTracking(false), 1500);
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+                            title="Bấm để sao chép mã vận đơn"
+                          >
+                            <Truck className="h-3.5 w-3.5" />
+                            Mã vận đơn: {detailRequest.tracking_code}
+                            {copiedTracking ? (
+                              <Check className="h-3 w-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3 w-3 opacity-60" />
+                            )}
+                          </button>
+                        )}
                       </div>
                       {detailRequest.admin_note && (
                         <p className="mt-2 text-sm text-slate-700">
@@ -1043,105 +1112,84 @@ export function AdminPage() {
         </div>
       )}
 
-      {/* Modal Quản lý quyền Admin */}
-      {showAdminUsersModal && isAdmin && (
+      {/* Modal Phân quyền 4 cấp (Admin) */}
+      {isAdmin && (
+        <RoleManagerModal open={showRoleModal} onClose={() => setShowRoleModal(false)} />
+      )}
+
+      {/* Modal Danh sách nhân viên thuộc phòng ban (Trưởng phòng & Admin) */}
+      {showStaffModal && (isManager || isAdmin) && (
         <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4"
-          onClick={() => setShowAdminUsersModal(false)}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-2.5 sm:p-4"
+          onClick={() => setShowStaffModal(false)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl bg-white shadow-xl"
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5 sm:px-6 sm:py-4">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">Phân quyền Admin</h2>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Nhân viên {isManager ? authUser?.department : 'các phòng ban'}
+                </h2>
                 <p className="text-xs text-slate-500">
-                  Các email dưới đây được xem tất cả đơn và cập nhật trạng thái xử lý
+                  Bấm "Xem đơn" để lọc danh sách đơn theo nhân viên tương ứng
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowAdminUsersModal(false)}
+                onClick={() => setShowStaffModal(false)}
                 className="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="space-y-4 p-6">
-              <form onSubmit={handleAddAdminEmail} className="flex gap-2">
-                <input
-                  type="email"
-                  required
-                  value={newAdminEmail}
-                  onChange={(e) => setNewAdminEmail(e.target.value)}
-                  placeholder="Nhập Gmail cần cấp quyền Admin..."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={addingAdmin}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#E86F33] px-4 py-2 text-sm font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60"
-                >
-                  {addingAdmin ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Plus className="h-4 w-4" />
-                  )}
-                  Cấp quyền
-                </button>
-              </form>
-
-              {adminUsersError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                  {adminUsersError}
+            <div className="p-4 sm:p-6">
+              {deptStaffError && (
+                <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {deptStaffError}
                 </div>
               )}
-
-              {adminUsersLoading ? (
-                <div className="py-6 text-center">
+              {deptStaffLoading ? (
+                <div className="py-8 text-center">
                   <Loader2 className="mx-auto h-6 w-6 animate-spin text-[#E86F33]" />
                 </div>
+              ) : deptStaff.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-500">
+                  Chưa có nhân viên nào trong phòng ban này.
+                </p>
               ) : (
-                <div className="max-h-72 space-y-2 overflow-y-auto">
-                  {superAdmins.map((email) => (
+                <div className="space-y-2">
+                  {deptStaff.map((s) => (
                     <div
-                      key={email}
-                      className="flex items-center justify-between rounded-lg border border-orange-200 bg-orange-50/60 px-3 py-2 text-sm"
+                      key={`${s.email}-${s.department}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
                     >
-                      <span className="font-medium text-slate-900">{email}</span>
-                      <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-[#D4581F]">
-                        Admin mặc định
-                      </span>
-                    </div>
-                  ))}
-                  {dynamicAdmins.map((item) => (
-                    <div
-                      key={item.email}
-                      className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                    >
-                      <div>
-                        <div className="font-medium text-slate-900">{item.email}</div>
-                        <div className="text-[11px] text-slate-400">
-                          Cấp bởi {item.added_by || 'Admin'}
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-slate-900">
+                          {s.displayName !== s.email ? `${s.displayName} (${s.email})` : s.email}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                          <span>{ROLE_LABELS[s.role]}</span>
+                          {s.department && <span>• {s.department}</span>}
+                          <span>• {s.requestCount} đơn</span>
+                          <span>• {formatVnd(s.totalCod)}</span>
                         </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => handleRemoveAdminEmail(item.email)}
-                        className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        title="Thu hồi quyền Admin"
+                        onClick={() => {
+                          setCreatedByEmailFilter(s.email);
+                          setPage(1);
+                          setShowStaffModal(false);
+                        }}
+                        className="shrink-0 cursor-pointer rounded-lg border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-purple-800 hover:bg-purple-100"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        Xem đơn
                       </button>
                     </div>
                   ))}
-                  {superAdmins.length === 0 && dynamicAdmins.length === 0 && (
-                    <p className="py-4 text-center text-xs text-slate-500">
-                      Chưa có email Admin nào được cấu hình.
-                    </p>
-                  )}
                 </div>
               )}
             </div>

@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { z } from 'zod';
 import {
   createRequestSchema,
   DEPARTMENTS,
@@ -10,9 +9,14 @@ import {
   REQUEST_STATUSES,
   STATUS_LABELS,
   updateRequestSchema,
+  upsertUserRoleSchema,
   type AttachmentRecord,
+  type AuthUser,
+  type DepartmentStaffSummary,
   type PackingRequestRecord,
   type RequestStatus,
+  type UserRole,
+  type UserRoleRecord,
 } from '../shared/schema';
 import {
   clearSessionCookie,
@@ -20,6 +24,7 @@ import {
   getSuperAdminEmails,
   requireAdminRole,
   requireAuth,
+  requireCanUpdateOrders,
   resolveUserRole,
   verifyGoogleIdToken,
 } from './middleware/auth';
@@ -40,6 +45,17 @@ function escapeCsvCell(value: string | number | null | undefined): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+function canAccessRequest(
+  user: AuthUser,
+  req: { department: string; created_by_email: string }
+): boolean {
+  if (user.role === 'admin' || user.role === 'warehouse') return true;
+  if (user.role === 'manager') {
+    return Boolean(user.department) && req.department === user.department;
+  }
+  return req.created_by_email.trim().toLowerCase() === user.email.toLowerCase();
+}
+
 function buildFilterWhereClause(params: {
   q?: string;
   department?: string;
@@ -47,28 +63,39 @@ function buildFilterWhereClause(params: {
   dateFrom?: string;
   dateTo?: string;
   dateField?: string;
+  forcedDepartment?: string;
   onlyEmail?: string;
+  createdByEmail?: string;
 }): { whereSql: string; bindings: unknown[] } {
   const conditions: string[] = [];
   const bindings: unknown[] = [];
 
+  if (params.forcedDepartment) {
+    conditions.push('department = ?');
+    bindings.push(params.forcedDepartment);
+  } else if (
+    params.department &&
+    (DEPARTMENTS as readonly string[]).includes(params.department)
+  ) {
+    conditions.push('department = ?');
+    bindings.push(params.department);
+  }
+
   if (params.onlyEmail) {
     conditions.push('LOWER(created_by_email) = ?');
     bindings.push(params.onlyEmail.toLowerCase());
+  } else if (params.createdByEmail && params.createdByEmail.trim()) {
+    conditions.push('LOWER(created_by_email) = ?');
+    bindings.push(params.createdByEmail.trim().toLowerCase());
   }
 
   const q = (params.q ?? '').trim();
   if (q) {
     const like = `%${q}%`;
     conditions.push(
-      '(request_code LIKE ? OR requester_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR items_text LIKE ? OR shipping_address LIKE ? OR created_by_email LIKE ?)'
+      '(request_code LIKE ? OR tracking_code LIKE ? OR requester_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR items_text LIKE ? OR shipping_address LIKE ? OR created_by_email LIKE ?)'
     );
-    bindings.push(like, like, like, like, like, like, like);
-  }
-
-  if (params.department && (DEPARTMENTS as readonly string[]).includes(params.department)) {
-    conditions.push('department = ?');
-    bindings.push(params.department);
+    bindings.push(like, like, like, like, like, like, like, like);
   }
 
   if (params.status && (REQUEST_STATUSES as readonly string[]).includes(params.status)) {
@@ -106,6 +133,37 @@ function buildFilterWhereClause(params: {
   return { whereSql, bindings };
 }
 
+function getRoleFilterScope(
+  user: AuthUser,
+  queryDepartment?: string,
+  queryCreatedByEmail?: string
+): {
+  emptyResult?: boolean;
+  forcedDepartment?: string;
+  department?: string;
+  onlyEmail?: string;
+  createdByEmail?: string;
+} {
+  if (user.role === 'admin' || user.role === 'warehouse') {
+    return {
+      department: queryDepartment,
+      createdByEmail: queryCreatedByEmail,
+    };
+  }
+  if (user.role === 'manager') {
+    if (!user.department) {
+      return { emptyResult: true };
+    }
+    return {
+      forcedDepartment: user.department,
+      createdByEmail: queryCreatedByEmail,
+    };
+  }
+  return {
+    onlyEmail: user.email,
+  };
+}
+
 // ==========================================
 // 1. Auth API (Google Sign-In & Session)
 // ==========================================
@@ -135,7 +193,7 @@ app.post('/api/auth/google', async (c) => {
 
   try {
     const profile = await verifyGoogleIdToken(credential, googleClientId);
-    const { role, isSuperAdmin } = await resolveUserRole(c.env, profile.email);
+    const { role, department, isSuperAdmin } = await resolveUserRole(c.env, profile.email);
     const isHttps = c.req.url.startsWith('https://');
     const cookie = await createSessionCookie(c.env, profile, isHttps);
 
@@ -146,6 +204,7 @@ app.post('/api/auth/google', async (c) => {
         name: profile.name,
         picture: profile.picture,
         role,
+        department,
         isSuperAdmin,
       },
     });
@@ -166,7 +225,7 @@ app.get('/api/auth/me', requireAuth, (c) => {
 });
 
 // ==========================================
-// 2. Form API (Yêu cầu đăng nhập Google để lưu email người tạo)
+// 2. Form API
 // ==========================================
 app.post('/api/uploads', requireAuth, async (c) => {
   const encodedName = c.req.header('X-File-Name');
@@ -272,8 +331,8 @@ app.post('/api/requests', requireAuth, async (c) => {
         id, request_code, requester_name, department,
         customer_name, customer_phone, shipping_address,
         items_text, cod_amount, desired_delivery_date,
-        note_text, status, admin_note, created_by_email, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?)`
+        note_text, status, tracking_code, admin_note, created_by_email, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, ?)`
     ).bind(
       requestId,
       data.requestCode,
@@ -335,7 +394,7 @@ app.post('/api/requests', requireAuth, async (c) => {
 });
 
 // ==========================================
-// 3. Dashboard / Admin API (Phân quyền Admin vs User thường)
+// 3. Dashboard / Admin API (4 cấp quyền)
 // ==========================================
 app.use('/api/admin/*', requireAuth);
 
@@ -347,7 +406,6 @@ app.get('/api/admin/me', (c) => {
 app.get('/api/admin/requests', async (c) => {
   const user = c.get('user');
   const q = c.req.query('q');
-  const department = c.req.query('department');
   const status = c.req.query('status');
   const dateFrom = c.req.query('dateFrom');
   const dateTo = c.req.query('dateTo');
@@ -357,14 +415,32 @@ app.get('/api/admin/requests', async (c) => {
   const pageSize = Math.min(100, Math.max(1, Number(c.req.query('pageSize') || 20) || 20));
   const offset = (page - 1) * pageSize;
 
+  const scope = getRoleFilterScope(
+    user,
+    c.req.query('department'),
+    c.req.query('createdByEmail')
+  );
+
+  if (scope.emptyResult) {
+    return c.json({
+      items: [],
+      total: 0,
+      page,
+      pageSize,
+      stats: { totalCount: 0, pendingCount: 0, packingCount: 0, shippedCount: 0, totalCod: 0 },
+    });
+  }
+
   const { whereSql, bindings } = buildFilterWhereClause({
     q,
-    department,
     status,
     dateFrom,
     dateTo,
     dateField,
-    onlyEmail: user.role === 'admin' ? undefined : user.email,
+    department: scope.department,
+    forcedDepartment: scope.forcedDepartment,
+    onlyEmail: scope.onlyEmail,
+    createdByEmail: scope.createdByEmail,
   });
 
   const statsRow = await c.env.DB.prepare(
@@ -424,10 +500,7 @@ app.get('/api/admin/requests/:id', async (c) => {
     return c.json({ error: 'Không tìm thấy phiếu yêu cầu' }, 404);
   }
 
-  if (
-    user.role !== 'admin' &&
-    request.created_by_email.trim().toLowerCase() !== user.email.toLowerCase()
-  ) {
+  if (!canAccessRequest(user, request)) {
     return c.json({ error: 'Bạn không có quyền xem phiếu yêu cầu này' }, 403);
   }
 
@@ -443,7 +516,8 @@ app.get('/api/admin/requests/:id', async (c) => {
   });
 });
 
-app.patch('/api/admin/requests/:id', requireAdminRole, async (c) => {
+// Chỉ Admin hoặc Kho mới được cập nhật trạng thái & mã vận đơn
+app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
   const id = c.req.param('id');
   let body: unknown;
   try {
@@ -454,7 +528,10 @@ app.patch('/api/admin/requests/:id', requireAdminRole, async (c) => {
 
   const parsed = updateRequestSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: 'Dữ liệu cập nhật không hợp lệ' }, 400);
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Dữ liệu cập nhật không hợp lệ' },
+      400
+    );
   }
 
   const existing = await c.env.DB.prepare('SELECT * FROM packing_requests WHERE id = ?')
@@ -466,19 +543,24 @@ app.patch('/api/admin/requests/:id', requireAdminRole, async (c) => {
   }
 
   const nextStatus = parsed.data.status ?? existing.status;
+  const nextTrackingCode =
+    parsed.data.trackingCode !== undefined
+      ? parsed.data.trackingCode
+      : existing.tracking_code ?? '';
   const nextAdminNote =
     parsed.data.adminNote !== undefined ? parsed.data.adminNote : existing.admin_note;
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
-    'UPDATE packing_requests SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?'
+    'UPDATE packing_requests SET status = ?, tracking_code = ?, admin_note = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(nextStatus, nextAdminNote, now, id)
+    .bind(nextStatus, nextTrackingCode, nextAdminNote, now, id)
     .run();
 
   return c.json({
     ...existing,
     status: nextStatus,
+    tracking_code: nextTrackingCode,
     admin_note: nextAdminNote,
     updated_at: now,
   });
@@ -488,22 +570,19 @@ app.get('/api/admin/files/:id', async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
   const att = await c.env.DB.prepare(
-    `SELECT a.*, r.created_by_email
+    `SELECT a.*, r.department, r.created_by_email
      FROM request_attachments a
      JOIN packing_requests r ON r.id = a.request_id
      WHERE a.id = ?`
   )
     .bind(id)
-    .first<AttachmentRecord & { created_by_email: string }>();
+    .first<AttachmentRecord & { department: string; created_by_email: string }>();
 
   if (!att) {
     return c.json({ error: 'Không tìm thấy file đính kèm' }, 404);
   }
 
-  if (
-    user.role !== 'admin' &&
-    att.created_by_email.trim().toLowerCase() !== user.email.toLowerCase()
-  ) {
+  if (!canAccessRequest(user, att)) {
     return c.json({ error: 'Bạn không có quyền truy cập file này' }, 403);
   }
 
@@ -530,27 +609,40 @@ app.get('/api/admin/files/:id', async (c) => {
 
 app.get('/api/admin/export.csv', async (c) => {
   const user = c.get('user');
-  const { whereSql, bindings } = buildFilterWhereClause({
-    q: c.req.query('q'),
-    department: c.req.query('department'),
-    status: c.req.query('status'),
-    dateFrom: c.req.query('dateFrom'),
-    dateTo: c.req.query('dateTo'),
-    dateField: c.req.query('dateField'),
-    onlyEmail: user.role === 'admin' ? undefined : user.email,
-  });
+  const scope = getRoleFilterScope(
+    user,
+    c.req.query('department'),
+    c.req.query('createdByEmail')
+  );
 
-  const rows = await c.env.DB.prepare(
-    `SELECT * FROM packing_requests ${whereSql} ORDER BY created_at DESC LIMIT 5000`
-  )
-    .bind(...bindings)
-    .all<PackingRequestRecord>();
+  let rowsResults: PackingRequestRecord[] = [];
+  if (!scope.emptyResult) {
+    const { whereSql, bindings } = buildFilterWhereClause({
+      q: c.req.query('q'),
+      status: c.req.query('status'),
+      dateFrom: c.req.query('dateFrom'),
+      dateTo: c.req.query('dateTo'),
+      dateField: c.req.query('dateField'),
+      department: scope.department,
+      forcedDepartment: scope.forcedDepartment,
+      onlyEmail: scope.onlyEmail,
+      createdByEmail: scope.createdByEmail,
+    });
+
+    const rows = await c.env.DB.prepare(
+      `SELECT * FROM packing_requests ${whereSql} ORDER BY created_at DESC LIMIT 5000`
+    )
+      .bind(...bindings)
+      .all<PackingRequestRecord>();
+    rowsResults = rows.results ?? [];
+  }
 
   const headerRow = [
     'Mã phiếu yêu cầu',
     'Ngày tạo',
     'Email người tạo',
     'Trạng thái',
+    'Mã vận đơn',
     'Phòng ban',
     'Người yêu cầu',
     'Khách hàng / Người nhận',
@@ -565,12 +657,13 @@ app.get('/api/admin/export.csv', async (c) => {
     .map(escapeCsvCell)
     .join(',');
 
-  const dataRows = (rows.results ?? []).map((r) =>
+  const dataRows = rowsResults.map((r) =>
     [
       r.request_code,
       formatDateTimeVn(r.created_at),
       r.created_by_email,
       STATUS_LABELS[r.status as RequestStatus] ?? r.status,
+      r.tracking_code ?? '',
       r.department,
       r.requester_name,
       r.customer_name,
@@ -597,18 +690,102 @@ app.get('/api/admin/export.csv', async (c) => {
   });
 });
 
+// Trưởng phòng xem danh sách nhân viên trong phòng của mình (Admin xem theo phòng tùy chọn)
+app.get('/api/admin/department-staff', async (c) => {
+  const user = c.get('user');
+  if (user.role !== 'manager' && user.role !== 'admin') {
+    return c.json({ error: 'Bạn không có quyền xem danh sách nhân viên phòng ban' }, 403);
+  }
+
+  const targetDept =
+    user.role === 'manager' ? user.department : (c.req.query('department') ?? '').trim();
+
+  if (user.role === 'manager' && !targetDept) {
+    return c.json({ department: '', staff: [] });
+  }
+
+  const deptFilter = targetDept ? 'WHERE department = ?' : '';
+  const deptBindings = targetDept ? [targetDept] : [];
+
+  const [roleRows, reqRows] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT email, role, department, display_name FROM user_roles ${deptFilter}`
+    )
+      .bind(...deptBindings)
+      .all<{ email: string; role: UserRole; department: string; display_name: string }>(),
+    c.env.DB.prepare(
+      `SELECT
+        LOWER(created_by_email) AS email,
+        MAX(requester_name) AS latest_name,
+        department,
+        COUNT(*) AS request_count,
+        COALESCE(SUM(cod_amount), 0) AS total_cod
+       FROM packing_requests
+       ${targetDept ? 'WHERE department = ? AND created_by_email != \'\'' : 'WHERE created_by_email != \'\''}
+       GROUP BY LOWER(created_by_email), department`
+    )
+      .bind(...deptBindings)
+      .all<{
+        email: string;
+        latest_name: string;
+        department: string;
+        request_count: number;
+        total_cod: number;
+      }>(),
+  ]);
+
+  const map = new Map<string, DepartmentStaffSummary>();
+
+  for (const r of roleRows.results ?? []) {
+    const key = r.email.trim().toLowerCase();
+    map.set(key, {
+      email: key,
+      displayName: r.display_name || key,
+      department: r.department,
+      role: r.role,
+      requestCount: 0,
+      totalCod: 0,
+    });
+  }
+
+  for (const r of reqRows.results ?? []) {
+    const key = r.email.trim().toLowerCase();
+    if (!key) continue;
+    const existing = map.get(key);
+    if (existing) {
+      if (!existing.displayName || existing.displayName === key) {
+        existing.displayName = r.latest_name || key;
+      }
+      existing.requestCount += r.request_count;
+      existing.totalCod += r.total_cod;
+    } else {
+      map.set(key, {
+        email: key,
+        displayName: r.latest_name || key,
+        department: r.department,
+        role: 'staff',
+        requestCount: r.request_count,
+        totalCod: r.total_cod,
+      });
+    }
+  }
+
+  const staff = Array.from(map.values()).sort((a, b) => b.requestCount - a.requestCount);
+  return c.json({ department: targetDept, staff });
+});
+
 // ==========================================
-// 4. Quản lý danh sách Email Admin (chỉ Admin được phép)
+// 4. Quản lý phân quyền tài khoản (Chỉ Admin cao nhất)
 // ==========================================
 app.get('/api/admin/users', requireAdminRole, async (c) => {
   const superAdmins = getSuperAdminEmails(c.env);
   const rows = await c.env.DB.prepare(
-    'SELECT email, added_by, created_at FROM admin_users ORDER BY created_at DESC'
-  ).all<{ email: string; added_by: string; created_at: string }>();
+    'SELECT email, role, department, display_name, added_by, created_at, updated_at FROM user_roles ORDER BY updated_at DESC'
+  ).all<UserRoleRecord>();
 
   return c.json({
     superAdmins,
-    admins: rows.results ?? [],
+    users: rows.results ?? [],
   });
 });
 
@@ -620,35 +797,51 @@ app.post('/api/admin/users', requireAdminRole, async (c) => {
     return c.json({ error: 'Dữ liệu không hợp lệ' }, 400);
   }
 
-  const parsed = z
-    .object({ email: z.string().trim().email('Email không hợp lệ') })
-    .safeParse(body);
-
+  const parsed = upsertUserRoleSchema.safeParse(body);
   if (!parsed.success) {
-    return c.json({ error: parsed.error.issues[0]?.message || 'Email không hợp lệ' }, 400);
+    return c.json({ error: parsed.error.issues[0]?.message || 'Dữ liệu không hợp lệ' }, 400);
   }
 
   const email = parsed.data.email.toLowerCase();
+  const superAdmins = getSuperAdminEmails(c.env);
+  if (superAdmins.includes(email)) {
+    return c.json({ error: 'Email này là Admin mặc định hệ thống, không thể thay đổi quyền tại đây' }, 400);
+  }
+
+  const role = parsed.data.role;
+  const department =
+    role === 'manager' || role === 'staff' ? parsed.data.department : '';
+  const displayName = parsed.data.displayName;
   const actor = c.get('user');
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
-    'INSERT OR IGNORE INTO admin_users (email, added_by, created_at) VALUES (?, ?, ?)'
+    `INSERT INTO user_roles (email, role, department, display_name, added_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET
+       role = excluded.role,
+       department = excluded.department,
+       display_name = excluded.display_name,
+       added_by = excluded.added_by,
+       updated_at = excluded.updated_at`
   )
-    .bind(email, actor.email, now)
+    .bind(email, role, department, displayName, actor.email, now, now)
     .run();
 
-  return c.json({ ok: true, email }, 201);
+  return c.json({ ok: true, email, role, department }, 201);
 });
 
 app.delete('/api/admin/users/:email', requireAdminRole, async (c) => {
   const targetEmail = decodeURIComponent(c.req.param('email') || '').trim().toLowerCase();
   const superAdmins = getSuperAdminEmails(c.env);
   if (superAdmins.includes(targetEmail)) {
-    return c.json({ error: 'Không thể xóa Super Admin mặc định từ cấu hình' }, 400);
+    return c.json({ error: 'Không thể xóa Admin mặc định từ cấu hình' }, 400);
   }
 
-  await c.env.DB.prepare('DELETE FROM admin_users WHERE email = ?').bind(targetEmail).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM user_roles WHERE email = ?').bind(targetEmail),
+    c.env.DB.prepare('DELETE FROM admin_users WHERE email = ?').bind(targetEmail),
+  ]);
   return c.json({ ok: true });
 });
 

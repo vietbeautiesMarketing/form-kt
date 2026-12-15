@@ -113,19 +113,77 @@ export type CreateRequestInput = z.infer<typeof createRequestSchema>;
 
 export const updateRequestSchema = z.object({
   status: z.enum(REQUEST_STATUSES).optional(),
+  trackingCode: z.string().trim().max(120, 'Mã vận đơn tối đa 120 ký tự').optional(),
   adminNote: z.string().trim().max(2000).optional(),
 });
 
 export type UpdateRequestInput = z.infer<typeof updateRequestSchema>;
 
-export type UserRole = 'admin' | 'user';
+export const USER_ROLES = ['admin', 'warehouse', 'manager', 'staff'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Admin',
+  warehouse: 'Kho',
+  manager: 'Trưởng phòng',
+  staff: 'Nhân viên',
+};
+
+export const upsertUserRoleSchema = z
+  .object({
+    email: z.string().trim().email('Email không hợp lệ'),
+    role: z.enum(USER_ROLES),
+    department: z.string().trim().optional().default(''),
+    displayName: z.string().trim().max(120).optional().default(''),
+  })
+  .superRefine((val, ctx) => {
+    if (val.role === 'manager') {
+      if (!(DEPARTMENTS as readonly string[]).includes(val.department)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['department'],
+          message: 'Trưởng phòng bắt buộc phải chọn Phòng ban',
+        });
+      }
+    } else if (val.role === 'staff' && val.department) {
+      if (!(DEPARTMENTS as readonly string[]).includes(val.department)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['department'],
+          message: 'Phòng ban không hợp lệ',
+        });
+      }
+    }
+  });
+
+export type UpsertUserRoleInput = z.infer<typeof upsertUserRoleSchema>;
 
 export interface AuthUser {
   email: string;
   name: string;
   picture?: string;
   role: UserRole;
+  department: string;
   isSuperAdmin: boolean;
+}
+
+export interface UserRoleRecord {
+  email: string;
+  role: UserRole;
+  department: string;
+  display_name: string;
+  added_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DepartmentStaffSummary {
+  email: string;
+  displayName: string;
+  department: string;
+  role: UserRole;
+  requestCount: number;
+  totalCod: number;
 }
 
 export interface PackingRequestRecord {
@@ -141,6 +199,7 @@ export interface PackingRequestRecord {
   desired_delivery_date: string;
   note_text: string;
   status: RequestStatus;
+  tracking_code: string;
   admin_note: string;
   created_by_email: string;
   created_at: string;
