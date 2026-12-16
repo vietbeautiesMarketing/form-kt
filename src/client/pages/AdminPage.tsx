@@ -28,10 +28,13 @@ import {
   formatFileSize,
   formatVnd,
   getDefaultCarrierByDepartment,
+  isMissingTrackingCode,
+  isTrackingCodeRequired,
   REQUEST_STATUSES,
   ROLE_LABELS,
   SHIPPING_CARRIERS,
   STATUS_LABELS,
+  TRACKING_CODE_REQUIRED_MESSAGE,
   type AttachmentRecord,
   type AuthUser,
   type DepartmentStaffSummary,
@@ -89,6 +92,7 @@ export function AdminPage() {
     pendingCount: 0,
     packingCount: 0,
     shippedCount: 0,
+    cancelledCount: 0,
     totalCod: 0,
   });
   const [loading, setLoading] = useState(true);
@@ -106,6 +110,8 @@ export function AdminPage() {
   const [copiedTracking, setCopiedTracking] = useState(false);
   const [savingDetail, setSavingDetail] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [trackingCodeError, setTrackingCodeError] = useState(false);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -227,6 +233,7 @@ export function AdminPage() {
         setEditTrackingCode(data.request.tracking_code || '');
         setEditAdminNote(data.request.admin_note || '');
         setCopiedTracking(false);
+        setTrackingCodeError(false);
       } catch (err) {
         setSaveMessage(err instanceof Error ? err.message : 'Lỗi tải chi tiết phiếu');
       } finally {
@@ -255,7 +262,21 @@ export function AdminPage() {
 
   async function handleSaveDetail() {
     if (!detailRequest) return;
+    if (
+      isMissingTrackingCode(detailRequest, {
+        status: editStatus,
+        shipping_carrier: editShippingCarrier,
+        tracking_code: editTrackingCode,
+      })
+    ) {
+      setTrackingCodeError(true);
+      setSaveFailed(true);
+      setSaveMessage(TRACKING_CODE_REQUIRED_MESSAGE);
+      return;
+    }
+    setTrackingCodeError(false);
     setSavingDetail(true);
+    setSaveFailed(false);
     setSaveMessage(null);
     try {
       const res = await fetch(`/api/admin/requests/${encodeURIComponent(detailRequest.id)}`, {
@@ -276,6 +297,7 @@ export function AdminPage() {
       setSaveMessage('Đã lưu cập nhật!');
       fetchRequests();
     } catch (err) {
+      setSaveFailed(true);
       setSaveMessage(err instanceof Error ? err.message : 'Lỗi cập nhật');
     } finally {
       setSavingDetail(false);
@@ -574,8 +596,8 @@ export function AdminPage() {
             </button>
           </div>
         )}
-        {/* 5 thẻ thống kê */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5 sm:gap-4">
+        {/* 6 thẻ thống kê */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6">
           <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-slate-500">Tổng số phiếu</div>
             <div className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl">{stats.totalCount}</div>
@@ -592,9 +614,16 @@ export function AdminPage() {
             <div className="text-xs font-medium text-emerald-700">Đã giao hàng</div>
             <div className="mt-1 text-xl font-bold text-emerald-800 sm:text-2xl">{stats.shippedCount}</div>
           </div>
-          <div className="col-span-2 min-w-0 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5 shadow-2xs sm:col-span-1 sm:p-4">
+          <div className="min-w-0 rounded-xl border border-red-200 bg-red-50/50 p-3.5 shadow-2xs sm:p-4">
+            <div className="text-xs font-medium text-red-700">Đã hủy</div>
+            <div className="mt-1 text-xl font-bold text-red-800 sm:text-2xl">{stats.cancelledCount}</div>
+          </div>
+          <div
+            className="min-w-0 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5 shadow-2xs sm:p-4"
+            title="Không tính đơn đã hủy"
+          >
             <div className="text-xs font-medium text-[#D4581F]">Tổng tiền COD</div>
-            <div className="mt-1 truncate text-base font-bold text-[#D4581F] sm:text-2xl">
+            <div className="mt-1 truncate text-base font-bold text-[#D4581F] sm:text-xl lg:text-lg xl:text-xl">
               {formatVnd(stats.totalCod)}
             </div>
           </div>
@@ -1160,7 +1189,11 @@ export function AdminPage() {
                           </label>
                           <select
                             value={editStatus}
-                            onChange={(e) => setEditStatus(e.target.value as RequestStatus)}
+                            onChange={(e) => {
+                              setEditStatus(e.target.value as RequestStatus);
+                              setTrackingCodeError(false);
+                              setSaveMessage(null);
+                            }}
                             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
                           >
                             {REQUEST_STATUSES.map((s) => (
@@ -1176,7 +1209,11 @@ export function AdminPage() {
                           </label>
                           <select
                             value={editShippingCarrier}
-                            onChange={(e) => setEditShippingCarrier(e.target.value)}
+                            onChange={(e) => {
+                              setEditShippingCarrier(e.target.value);
+                              setTrackingCodeError(false);
+                              setSaveMessage(null);
+                            }}
                             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
                           >
                             {SHIPPING_CARRIERS.map((c) => (
@@ -1189,13 +1226,25 @@ export function AdminPage() {
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-medium text-slate-600">
                             Mã vận đơn
+                            {isTrackingCodeRequired(editStatus, editShippingCarrier) && (
+                              <span className="text-red-600"> *</span>
+                            )}
                           </label>
                           <input
                             type="text"
                             value={editTrackingCode}
-                            onChange={(e) => setEditTrackingCode(e.target.value)}
+                            onChange={(e) => {
+                              setEditTrackingCode(e.target.value);
+                              setTrackingCodeError(false);
+                              setSaveMessage(null);
+                            }}
+                            aria-invalid={trackingCodeError}
                             placeholder="Nhập mã vận đơn J&T / ViettelPost..."
-                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                            className={`mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm focus:outline-none ${
+                              trackingCodeError
+                                ? 'border-red-500 focus:border-red-500'
+                                : 'border-slate-300 focus:border-[#E86F33]'
+                            }`}
                           />
                         </div>
                         <div className="sm:col-span-2">
@@ -1211,13 +1260,17 @@ export function AdminPage() {
                           />
                         </div>
                       </div>
-                      <div className="mt-3 flex items-center justify-between">
-                        <span className="text-xs font-medium text-emerald-700">{saveMessage}</span>
+                      <div className="mt-3 flex items-center justify-between gap-3">
+                        <span
+                          className={`text-xs font-medium ${saveFailed ? 'text-red-600' : 'text-emerald-700'}`}
+                        >
+                          {saveMessage}
+                        </span>
                         <button
                           type="button"
                           onClick={handleSaveDetail}
                           disabled={savingDetail}
-                          className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-4 py-2 text-sm font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60"
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-4 py-2 text-sm font-semibold text-white hover:bg-[#D4581F] disabled:opacity-60"
                         >
                           {savingDetail && <Loader2 className="h-4 w-4 animate-spin" />}
                           Lưu cập nhật

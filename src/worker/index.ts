@@ -6,10 +6,13 @@ import {
   formatDateTimeVn,
   formatDateVn,
   getDefaultCarrierByDepartment,
+  getLockedDepartment,
   isAllowedMimeType,
+  isMissingTrackingCode,
   MAX_FILE_SIZE_BYTES,
   REQUEST_STATUSES,
   STATUS_LABELS,
+  TRACKING_CODE_REQUIRED_MESSAGE,
   updateRequestSchema,
   upsertUserRoleSchema,
   type AttachmentRecord,
@@ -320,8 +323,12 @@ app.post('/api/requests', requireAuth, async (c) => {
     );
   }
 
-  const data = parsed.data;
   const user = c.get('user');
+  // Phòng ban lấy theo phân quyền, không tin giá trị trình duyệt gửi lên
+  const data = {
+    ...parsed.data,
+    department: getLockedDepartment(user) ?? parsed.data.department,
+  };
 
   for (const att of data.attachments) {
     const obj = await c.env.BUCKET.head(att.r2Key);
@@ -440,7 +447,7 @@ app.get('/api/admin/requests', async (c) => {
       total: 0,
       page,
       pageSize,
-      stats: { totalCount: 0, pendingCount: 0, packingCount: 0, shippedCount: 0, totalCod: 0 },
+      stats: { totalCount: 0, pendingCount: 0, packingCount: 0, shippedCount: 0, cancelledCount: 0, totalCod: 0 },
     });
   }
 
@@ -462,7 +469,8 @@ app.get('/api/admin/requests', async (c) => {
       COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pendingCount,
       COALESCE(SUM(CASE WHEN status = 'packing' THEN 1 ELSE 0 END), 0) AS packingCount,
       COALESCE(SUM(CASE WHEN status = 'shipped' THEN 1 ELSE 0 END), 0) AS shippedCount,
-      COALESCE(SUM(cod_amount), 0) AS totalCod
+      COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelledCount,
+      COALESCE(SUM(CASE WHEN status != 'cancelled' THEN cod_amount ELSE 0 END), 0) AS totalCod
      FROM packing_requests
      ${whereSql}`
   )
@@ -472,6 +480,7 @@ app.get('/api/admin/requests', async (c) => {
       pendingCount: number;
       packingCount: number;
       shippedCount: number;
+      cancelledCount: number;
       totalCod: number;
     }>();
 
@@ -497,6 +506,7 @@ app.get('/api/admin/requests', async (c) => {
       pendingCount: statsRow?.pendingCount ?? 0,
       packingCount: statsRow?.packingCount ?? 0,
       shippedCount: statsRow?.shippedCount ?? 0,
+      cancelledCount: statsRow?.cancelledCount ?? 0,
       totalCod: statsRow?.totalCod ?? 0,
     },
   });
@@ -566,6 +576,17 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
       : existing.tracking_code ?? '';
   const nextAdminNote =
     parsed.data.adminNote !== undefined ? parsed.data.adminNote : existing.admin_note;
+
+  if (
+    isMissingTrackingCode(existing, {
+      status: nextStatus,
+      shipping_carrier: nextShippingCarrier,
+      tracking_code: nextTrackingCode,
+    })
+  ) {
+    return c.json({ error: TRACKING_CODE_REQUIRED_MESSAGE }, 400);
+  }
+
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
@@ -739,7 +760,7 @@ app.get('/api/admin/department-staff', async (c) => {
         MAX(requester_name) AS latest_name,
         department,
         COUNT(*) AS request_count,
-        COALESCE(SUM(cod_amount), 0) AS total_cod
+        COALESCE(SUM(CASE WHEN status != 'cancelled' THEN cod_amount ELSE 0 END), 0) AS total_cod
        FROM packing_requests
        ${targetDept ? 'WHERE department = ? AND created_by_email != \'\'' : 'WHERE created_by_email != \'\''}
        GROUP BY LOWER(created_by_email), department`

@@ -111,8 +111,32 @@ export const createRequestSchema = z.object({
 
 export type CreateRequestInput = z.infer<typeof createRequestSchema>;
 
-export const SHIPPING_CARRIERS = ['J&T', 'ViettelPost', 'Khác'] as const;
+export const DIRECT_DELIVERY_CARRIER = 'Giao hàng trực tiếp';
+export const SHIPPING_CARRIERS = ['J&T', 'ViettelPost', DIRECT_DELIVERY_CARRIER, 'Khác'] as const;
 export type ShippingCarrier = (typeof SHIPPING_CARRIERS)[number];
+
+export const TRACKING_CODE_REQUIRED_MESSAGE =
+  'Vui lòng nhập Mã vận đơn trước khi chuyển sang "Đã giao hàng"';
+
+/** Đơn "Đã giao hàng" bắt buộc có mã vận đơn, trừ khi giao hàng trực tiếp. */
+export function isTrackingCodeRequired(status: RequestStatus, carrier: string): boolean {
+  return status === 'shipped' && carrier !== DIRECT_DELIVERY_CARRIER;
+}
+
+type ShippingState = Pick<PackingRequestRecord, 'status' | 'shipping_carrier' | 'tracking_code'>;
+
+/**
+ * Kiểm tra cập nhật có thiếu mã vận đơn không.
+ * Đơn cũ đã giao từ trước mà chưa có mã vẫn được sửa các trường khác (vd. ghi chú).
+ */
+export function isMissingTrackingCode(existing: ShippingState, next: ShippingState): boolean {
+  if (next.tracking_code.trim()) return false;
+  if (!isTrackingCodeRequired(next.status, next.shipping_carrier)) return false;
+  const alreadyMissing =
+    isTrackingCodeRequired(existing.status, existing.shipping_carrier) &&
+    !(existing.tracking_code ?? '').trim();
+  return !alreadyMissing;
+}
 
 export function getDefaultCarrierByDepartment(department: string): string {
   if (department === 'Phòng KD2') return 'ViettelPost';
@@ -177,6 +201,12 @@ export interface AuthUser {
   isSuperAdmin: boolean;
 }
 
+/** Phòng ban cố định theo phân quyền (Nhân viên / Trưởng phòng đã gán phòng); null nếu được tự chọn. */
+export function getLockedDepartment(user: Pick<AuthUser, 'role' | 'department'>): Department | null {
+  if (user.role !== 'staff' && user.role !== 'manager') return null;
+  return DEPARTMENTS.find((d) => d === user.department) ?? null;
+}
+
 export interface UserRoleRecord {
   email: string;
   role: UserRole;
@@ -233,6 +263,8 @@ export interface RequestStats {
   pendingCount: number;
   packingCount: number;
   shippedCount: number;
+  cancelledCount: number;
+  /** Không tính đơn đã hủy */
   totalCod: number;
 }
 

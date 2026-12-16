@@ -17,6 +17,7 @@ import {
   DEPARTMENTS,
   formatDateTimeVn,
   formatFileSize,
+  getLockedDepartment,
   isAllowedMimeType,
   MAX_ATTACHMENTS,
   MAX_FILE_SIZE_BYTES,
@@ -57,6 +58,15 @@ const INITIAL_FORM: FormState = {
   noteText: '',
 };
 
+/** Điền sẵn tên & phòng ban theo tài khoản; phòng ban đã phân quyền luôn được ưu tiên. */
+function withUserDefaults(form: FormState, user: AuthUser): FormState {
+  return {
+    ...form,
+    requesterName: form.requesterName || user.name,
+    department: getLockedDepartment(user) ?? form.department,
+  };
+}
+
 function formatDigitsWithDots(digitsOnly: string): string {
   if (!digitsOnly) return '';
   const num = Number(digitsOnly);
@@ -92,12 +102,9 @@ export function FormPage() {
         if (res.ok) {
           const data = (await res.json()) as { user?: AuthUser };
           if (data.user) {
-            setAuthUser(data.user);
-            setForm((prev) => ({
-              ...prev,
-              requesterName: prev.requesterName || data.user!.name,
-              department: prev.department || data.user!.department || '',
-            }));
+            const user = data.user;
+            setAuthUser(user);
+            setForm((prev) => withUserDefaults(prev, user));
           }
         }
       })
@@ -121,6 +128,8 @@ export function FormPage() {
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setAuthUser(null);
+    // Không giữ tên & phòng ban của tài khoản cũ khi đăng nhập tài khoản khác
+    setForm((prev) => ({ ...prev, requesterName: '', department: '' }));
   }
 
   function updateField<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -226,7 +235,7 @@ export function FormPage() {
     for (const att of attachments) {
       if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
     }
-    setForm(INITIAL_FORM);
+    setForm(authUser ? withUserDefaults(INITIAL_FORM, authUser) : INITIAL_FORM);
     setAttachments([]);
     setFieldErrors({});
     setUploadError(null);
@@ -294,6 +303,7 @@ export function FormPage() {
       }
 
       handleReset();
+      setForm((prev) => ({ ...prev, requesterName: parsed.data.requesterName }));
       setSubmittedResult({
         id: data.id,
         requestCode: data.requestCode || parsed.data.requestCode,
@@ -325,11 +335,7 @@ export function FormPage() {
         subtitle="Vui lòng đăng nhập bằng tài khoản Google để tạo yêu cầu đóng gói và theo dõi các đơn đã gửi."
         onLoggedIn={(user) => {
           setAuthUser(user);
-          setForm((prev) => ({
-            ...prev,
-            requesterName: prev.requesterName || user.name,
-            department: prev.department || user.department || '',
-          }));
+          setForm((prev) => withUserDefaults(prev, user));
         }}
         footerLink={{ label: 'Vào trang Quản lý / Xem đơn (/admin) →', href: '/admin' }}
       />
@@ -385,6 +391,8 @@ export function FormPage() {
       </div>
     );
   }
+
+  const lockedDepartment = getLockedDepartment(authUser);
 
   return (
     <div className="min-h-screen bg-[#FDF4EF] px-4 py-6 sm:py-10">
@@ -485,19 +493,34 @@ export function FormPage() {
             <label htmlFor="department" className="block text-sm font-bold text-slate-900">
               PHÒNG BAN <span className="text-red-600">*</span>
             </label>
-            <select
-              id="department"
-              value={form.department}
-              onChange={(e) => updateField('department', e.target.value)}
-              className="mt-3 w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
-            >
-              <option value="">-- Chọn phòng ban --</option>
-              {DEPARTMENTS.map((dept) => (
-                <option key={dept} value={dept}>
-                  {dept}
-                </option>
-              ))}
-            </select>
+            {lockedDepartment ? (
+              <>
+                <input
+                  id="department"
+                  type="text"
+                  value={lockedDepartment}
+                  readOnly
+                  className="mt-3 w-full max-w-xs cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-700 focus:outline-none"
+                />
+                <p className="mt-2 text-xs text-slate-500">
+                  Phòng ban được gán theo tài khoản của bạn.
+                </p>
+              </>
+            ) : (
+              <select
+                id="department"
+                value={form.department}
+                onChange={(e) => updateField('department', e.target.value)}
+                className="mt-3 w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
+              >
+                <option value="">-- Chọn phòng ban --</option>
+                {DEPARTMENTS.map((dept) => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+              </select>
+            )}
             {fieldErrors.department && (
               <p className="mt-2 text-xs text-red-600">{fieldErrors.department}</p>
             )}
