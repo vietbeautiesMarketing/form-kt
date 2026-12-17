@@ -14,15 +14,19 @@ import {
 } from 'lucide-react';
 import {
   createRequestSchema,
+  DEFAULT_SALES_CHANNEL,
   DEPARTMENTS,
   formatDateTimeVn,
   formatFileSize,
   getLockedDepartment,
   isAllowedMimeType,
+  isMarketplaceChannel,
   MAX_ATTACHMENTS,
   MAX_FILE_SIZE_BYTES,
+  SALES_CHANNELS,
   type AttachmentInput,
   type AuthUser,
+  type SalesChannel,
 } from '../../shared/schema';
 import { BrandHeader } from '../components/BrandHeader';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
@@ -33,6 +37,8 @@ interface UploadedFileItem extends AttachmentInput {
 }
 
 interface FormState {
+  salesChannel: SalesChannel;
+  trackingCode: string;
   requestCode: string;
   requesterName: string;
   department: string;
@@ -46,6 +52,8 @@ interface FormState {
 }
 
 const INITIAL_FORM: FormState = {
+  salesChannel: DEFAULT_SALES_CHANNEL,
+  trackingCode: '',
   requestCode: '',
   requesterName: '',
   department: '',
@@ -140,6 +148,13 @@ export function FormPage() {
       delete next[key];
       return next;
     });
+  }
+
+  function handleChannelChange(channel: SalesChannel) {
+    setForm((prev) => ({ ...prev, salesChannel: channel }));
+    // Mỗi kênh có bộ ô bắt buộc riêng nên bỏ lỗi của kênh trước
+    setFieldErrors({});
+    setSubmitError(null);
   }
 
   function handleCodChange(e: ChangeEvent<HTMLInputElement>) {
@@ -253,6 +268,8 @@ export function FormPage() {
 
     const codAmount = form.codRaw === '' ? Number.NaN : Number(form.codRaw);
     const payload = {
+      salesChannel: form.salesChannel,
+      trackingCode: form.trackingCode,
       requestCode: form.requestCode,
       requesterName: form.requesterName,
       department: form.department,
@@ -303,7 +320,11 @@ export function FormPage() {
       }
 
       handleReset();
-      setForm((prev) => ({ ...prev, requesterName: parsed.data.requesterName }));
+      setForm((prev) => ({
+        ...prev,
+        requesterName: parsed.data.requesterName,
+        salesChannel: parsed.data.salesChannel,
+      }));
       setSubmittedResult({
         id: data.id,
         requestCode: data.requestCode || parsed.data.requestCode,
@@ -393,6 +414,9 @@ export function FormPage() {
   }
 
   const lockedDepartment = getLockedDepartment(authUser);
+  const isMarketplace = isMarketplaceChannel(form.salesChannel);
+  const showAddress = form.salesChannel !== 'TikTok';
+  const addressRequired = !isMarketplace || form.salesChannel === 'Shopee';
 
   return (
     <div className="min-h-screen bg-[#FDF4EF] px-4 py-6 sm:py-10">
@@ -437,6 +461,40 @@ export function FormPage() {
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          {/* KÊNH BÁN: quyết định các ô cần điền bên dưới */}
+          <fieldset className="rounded-xl border border-[#F2D6C8] bg-white p-6 shadow-xs">
+            <legend className="float-left mb-3 w-full text-sm font-bold text-slate-900">
+              KÊNH BÁN <span className="text-red-600">*</span>
+            </legend>
+            <div className="clear-both grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {SALES_CHANNELS.map((channel) => (
+                <label
+                  key={channel}
+                  className={`flex cursor-pointer items-center justify-center rounded-lg border px-3 py-2.5 text-sm font-semibold transition focus-within:ring-2 focus-within:ring-[#E86F33]/40 ${
+                    form.salesChannel === channel
+                      ? 'border-[#E86F33] bg-orange-50 text-[#D4581F]'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="salesChannel"
+                    value={channel}
+                    checked={form.salesChannel === channel}
+                    onChange={() => handleChannelChange(channel)}
+                    className="sr-only"
+                  />
+                  {channel}
+                </label>
+              ))}
+            </div>
+            {isMarketplace && (
+              <p className="mt-3 text-xs text-slate-500">
+                Đơn sàn: không cần điền SĐT và tiền COD, đơn vị vận chuyển của sàn sẽ đến lấy hàng.
+              </p>
+            )}
+          </fieldset>
+
           {/* 1. MÃ PHIẾU YÊU CẦU */}
           <div
             className={`rounded-xl border bg-white p-6 shadow-xs ${
@@ -526,21 +584,53 @@ export function FormPage() {
             )}
           </div>
 
-          {/* 4. HỌ VÀ TÊN KHÁCH HÀNG/ NGƯỜI NHẬN */}
+          {/* MÃ VẬN ĐƠN (đơn sàn) */}
+          {isMarketplace && (
+            <div
+              className={`rounded-xl border bg-white p-6 shadow-xs ${
+                fieldErrors.trackingCode ? 'border-red-400' : 'border-[#F2D6C8]'
+              }`}
+            >
+              <label htmlFor="trackingCode" className="block text-sm font-bold text-slate-900">
+                MÃ VẬN ĐƠN <span className="text-red-600">*</span>
+              </label>
+              <p className="mt-0.5 text-xs italic text-slate-500">
+                (mã trên phiếu giao hàng của sàn)
+              </p>
+              <input
+                id="trackingCode"
+                type="text"
+                value={form.trackingCode}
+                onChange={(e) => updateField('trackingCode', e.target.value)}
+                placeholder="Nhập mã vận đơn"
+                className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+              />
+              {fieldErrors.trackingCode && (
+                <p className="mt-2 text-xs text-red-600">{fieldErrors.trackingCode}</p>
+              )}
+            </div>
+          )}
+
+          {/* 4. HỌ VÀ TÊN KHÁCH HÀNG/ NGƯỜI NHẬN (đơn sàn: tên tài khoản) */}
           <div
             className={`rounded-xl border bg-white p-6 shadow-xs ${
               fieldErrors.customerName ? 'border-red-400' : 'border-[#F2D6C8]'
             }`}
           >
             <label htmlFor="customerName" className="block text-sm font-bold text-slate-900">
-              HỌ VÀ TÊN KHÁCH HÀNG/ NGƯỜI NHẬN <span className="text-red-600">*</span>
+              {isMarketplace ? 'TÊN TÀI KHOẢN' : 'HỌ VÀ TÊN KHÁCH HÀNG/ NGƯỜI NHẬN'}{' '}
+              <span className="text-red-600">*</span>
             </label>
             <input
               id="customerName"
               type="text"
               value={form.customerName}
               onChange={(e) => updateField('customerName', e.target.value)}
-              placeholder="Nhập tên khách hàng hoặc người nhận hàng"
+              placeholder={
+                isMarketplace
+                  ? 'Nhập tên tài khoản của khách trên sàn'
+                  : 'Nhập tên khách hàng hoặc người nhận hàng'
+              }
               className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
             />
             {fieldErrors.customerName && (
@@ -549,49 +639,58 @@ export function FormPage() {
           </div>
 
           {/* 5. SĐT KHÁCH HÀNG/ NGƯỜI NHẬN */}
-          <div
-            className={`rounded-xl border bg-white p-6 shadow-xs ${
-              fieldErrors.customerPhone ? 'border-red-400' : 'border-[#F2D6C8]'
-            }`}
-          >
-            <label htmlFor="customerPhone" className="block text-sm font-bold text-slate-900">
-              SĐT KHÁCH HÀNG/ NGƯỜI NHẬN <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="customerPhone"
-              type="tel"
-              inputMode="tel"
-              value={form.customerPhone}
-              onChange={(e) => updateField('customerPhone', e.target.value)}
-              placeholder="Ví dụ: 0901234567"
-              className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
-            />
-            {fieldErrors.customerPhone && (
-              <p className="mt-2 text-xs text-red-600">{fieldErrors.customerPhone}</p>
-            )}
-          </div>
+          {!isMarketplace && (
+            <div
+              className={`rounded-xl border bg-white p-6 shadow-xs ${
+                fieldErrors.customerPhone ? 'border-red-400' : 'border-[#F2D6C8]'
+              }`}
+            >
+              <label htmlFor="customerPhone" className="block text-sm font-bold text-slate-900">
+                SĐT KHÁCH HÀNG/ NGƯỜI NHẬN <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="customerPhone"
+                type="tel"
+                inputMode="tel"
+                value={form.customerPhone}
+                onChange={(e) => updateField('customerPhone', e.target.value)}
+                placeholder="Ví dụ: 0901234567"
+                className="mt-3 w-full border-b border-slate-300 bg-transparent py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+              />
+              {fieldErrors.customerPhone && (
+                <p className="mt-2 text-xs text-red-600">{fieldErrors.customerPhone}</p>
+              )}
+            </div>
+          )}
 
           {/* 6. ĐỊA CHỈ GIAO HÀNG */}
-          <div
-            className={`rounded-xl border bg-white p-6 shadow-xs ${
-              fieldErrors.shippingAddress ? 'border-red-400' : 'border-[#F2D6C8]'
-            }`}
-          >
-            <label htmlFor="shippingAddress" className="block text-sm font-bold text-slate-900">
-              ĐỊA CHỈ GIAO HÀNG <span className="text-red-600">*</span>
-            </label>
-            <textarea
-              id="shippingAddress"
-              rows={2}
-              value={form.shippingAddress}
-              onChange={(e) => updateField('shippingAddress', e.target.value)}
-              placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành phố"
-              className="mt-3 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
-            />
-            {fieldErrors.shippingAddress && (
-              <p className="mt-2 text-xs text-red-600">{fieldErrors.shippingAddress}</p>
-            )}
-          </div>
+          {showAddress && (
+            <div
+              className={`rounded-xl border bg-white p-6 shadow-xs ${
+                fieldErrors.shippingAddress ? 'border-red-400' : 'border-[#F2D6C8]'
+              }`}
+            >
+              <label htmlFor="shippingAddress" className="block text-sm font-bold text-slate-900">
+                ĐỊA CHỈ GIAO HÀNG{' '}
+                {addressRequired ? (
+                  <span className="text-red-600">*</span>
+                ) : (
+                  <span className="font-normal text-slate-500">(nếu có)</span>
+                )}
+              </label>
+              <textarea
+                id="shippingAddress"
+                rows={2}
+                value={form.shippingAddress}
+                onChange={(e) => updateField('shippingAddress', e.target.value)}
+                placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành phố"
+                className="mt-3 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
+              />
+              {fieldErrors.shippingAddress && (
+                <p className="mt-2 text-xs text-red-600">{fieldErrors.shippingAddress}</p>
+              )}
+            </div>
+          )}
 
           {/* 7. TÊN HÀNG HÓA */}
           <div
@@ -619,32 +718,34 @@ export function FormPage() {
           </div>
 
           {/* 8. SỐ TIỀN THU COD */}
-          <div
-            className={`rounded-xl border bg-white p-6 shadow-xs ${
-              fieldErrors.codAmount ? 'border-red-400' : 'border-[#F2D6C8]'
-            }`}
-          >
-            <label htmlFor="codAmount" className="block text-sm font-bold text-slate-900">
-              SỐ TIỀN THU COD <span className="text-red-600">*</span>
-            </label>
-            <div className="relative mt-3 max-w-xs">
-              <input
-                id="codAmount"
-                type="text"
-                inputMode="numeric"
-                value={formatDigitsWithDots(form.codRaw)}
-                onChange={handleCodChange}
-                placeholder="0"
-                className="w-full border-b border-slate-300 bg-transparent py-2 pr-12 text-sm font-semibold text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
-              />
-              <span className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-500">
-                VNĐ
-              </span>
+          {!isMarketplace && (
+            <div
+              className={`rounded-xl border bg-white p-6 shadow-xs ${
+                fieldErrors.codAmount ? 'border-red-400' : 'border-[#F2D6C8]'
+              }`}
+            >
+              <label htmlFor="codAmount" className="block text-sm font-bold text-slate-900">
+                SỐ TIỀN THU COD <span className="text-red-600">*</span>
+              </label>
+              <div className="relative mt-3 max-w-xs">
+                <input
+                  id="codAmount"
+                  type="text"
+                  inputMode="numeric"
+                  value={formatDigitsWithDots(form.codRaw)}
+                  onChange={handleCodChange}
+                  placeholder="0"
+                  className="w-full border-b border-slate-300 bg-transparent py-2 pr-12 text-sm font-semibold text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:outline-none"
+                />
+                <span className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-500">
+                  VNĐ
+                </span>
+              </div>
+              {fieldErrors.codAmount && (
+                <p className="mt-2 text-xs text-red-600">{fieldErrors.codAmount}</p>
+              )}
             </div>
-            {fieldErrors.codAmount && (
-              <p className="mt-2 text-xs text-red-600">{fieldErrors.codAmount}</p>
-            )}
-          </div>
+          )}
 
           {/* 9. NGÀY MONG MUỐN GIAO */}
           <div

@@ -51,7 +51,19 @@ export const attachmentInputSchema = z.object({
 
 export type AttachmentInput = z.infer<typeof attachmentInputSchema>;
 
-export const createRequestSchema = z.object({
+export const DEFAULT_SALES_CHANNEL = 'Đơn thường';
+export const SALES_CHANNELS = [DEFAULT_SALES_CHANNEL, 'TikTok', 'Shopee', 'Sàn khác'] as const;
+export type SalesChannel = (typeof SALES_CHANNELS)[number];
+
+/** Đơn sàn: shipper của sàn tự đến lấy, sàn không cho xem đủ thông tin khách. */
+export function isMarketplaceChannel(channel: string): boolean {
+  return channel !== DEFAULT_SALES_CHANNEL && (SALES_CHANNELS as readonly string[]).includes(channel);
+}
+
+/** Trường không dùng cho kênh bán này: bỏ qua giá trị gửi lên, luôn lưu giá trị cố định. */
+const ignored = <T extends string | number>(value: T) => z.unknown().transform(() => value);
+
+const commonRequestSchema = z.object({
   requestCode: z
     .string()
     .trim()
@@ -65,6 +77,32 @@ export const createRequestSchema = z.object({
   department: z.enum(DEPARTMENTS, {
     errorMap: () => ({ message: 'Vui lòng chọn Phòng ban' }),
   }),
+  itemsText: z
+    .string()
+    .trim()
+    .min(1, 'Vui lòng nhập Tên hàng hóa')
+    .max(5000),
+  desiredDeliveryDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Vui lòng chọn Ngày mong muốn giao hợp lệ'),
+  noteText: z.string().trim().max(2000).optional().default(''),
+  attachments: z
+    .array(attachmentInputSchema)
+    .max(MAX_ATTACHMENTS, `Tối đa ${MAX_ATTACHMENTS} file đính kèm`)
+    .optional()
+    .default([]),
+});
+
+const requiredAddressSchema = z
+  .string({ required_error: 'Vui lòng nhập Địa chỉ giao hàng' })
+  .trim()
+  .min(1, 'Vui lòng nhập Địa chỉ giao hàng')
+  .max(500);
+
+const directRequestSchema = commonRequestSchema.extend({
+  salesChannel: z.literal(DEFAULT_SALES_CHANNEL),
+  trackingCode: ignored(''),
   customerName: z
     .string()
     .trim()
@@ -82,37 +120,67 @@ export const createRequestSchema = z.object({
       },
       { message: 'Số điện thoại không hợp lệ (cần 9–11 chữ số)' }
     ),
-  shippingAddress: z
-    .string()
-    .trim()
-    .min(1, 'Vui lòng nhập Địa chỉ giao hàng')
-    .max(500),
-  itemsText: z
-    .string()
-    .trim()
-    .min(1, 'Vui lòng nhập Tên hàng hóa')
-    .max(5000),
+  shippingAddress: requiredAddressSchema,
   codAmount: z
     .number({ invalid_type_error: 'Số tiền thu COD phải là số' })
     .int('Số tiền thu COD phải là số nguyên')
     .min(0, 'Số tiền thu COD không được âm')
     .max(2_000_000_000, 'Số tiền thu COD vượt quá giới hạn'),
-  desiredDeliveryDate: z
-    .string()
-    .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Vui lòng chọn Ngày mong muốn giao hợp lệ'),
-  noteText: z.string().trim().max(2000).optional().default(''),
-  attachments: z
-    .array(attachmentInputSchema)
-    .max(MAX_ATTACHMENTS, `Tối đa ${MAX_ATTACHMENTS} file đính kèm`)
-    .optional()
-    .default([]),
 });
+
+const marketplaceRequestSchema = commonRequestSchema.extend({
+  trackingCode: z
+    .string({ required_error: 'Vui lòng nhập Mã vận đơn' })
+    .trim()
+    .min(1, 'Vui lòng nhập Mã vận đơn')
+    .max(120, 'Mã vận đơn tối đa 120 ký tự'),
+  customerName: z
+    .string({ required_error: 'Vui lòng nhập Tên tài khoản' })
+    .trim()
+    .min(1, 'Vui lòng nhập Tên tài khoản')
+    .max(150),
+  customerPhone: ignored(''),
+  codAmount: ignored(0),
+});
+
+export const createRequestSchema = z.discriminatedUnion(
+  'salesChannel',
+  [
+    directRequestSchema,
+    marketplaceRequestSchema.extend({
+      salesChannel: z.literal('TikTok'),
+      shippingAddress: ignored(''),
+    }),
+    marketplaceRequestSchema.extend({
+      salesChannel: z.literal('Shopee'),
+      shippingAddress: requiredAddressSchema,
+    }),
+    marketplaceRequestSchema.extend({
+      salesChannel: z.literal('Sàn khác'),
+      shippingAddress: z.string().trim().max(500).optional().default(''),
+    }),
+  ],
+  {
+    errorMap: (issue, ctx) => ({
+      message:
+        issue.code === z.ZodIssueCode.invalid_union_discriminator
+          ? 'Vui lòng chọn Kênh bán hợp lệ'
+          : ctx.defaultError,
+    }),
+  }
+);
 
 export type CreateRequestInput = z.infer<typeof createRequestSchema>;
 
 export const DIRECT_DELIVERY_CARRIER = 'Giao hàng trực tiếp';
-export const SHIPPING_CARRIERS = ['J&T', 'ViettelPost', DIRECT_DELIVERY_CARRIER, 'Khác'] as const;
+export const MARKETPLACE_CARRIER = 'ĐVVC của sàn';
+export const SHIPPING_CARRIERS = [
+  'J&T',
+  'ViettelPost',
+  DIRECT_DELIVERY_CARRIER,
+  MARKETPLACE_CARRIER,
+  'Khác',
+] as const;
 export type ShippingCarrier = (typeof SHIPPING_CARRIERS)[number];
 
 export const TRACKING_CODE_REQUIRED_MESSAGE =
@@ -142,6 +210,12 @@ export function getDefaultCarrierByDepartment(department: string): string {
   if (department === 'Phòng KD2') return 'ViettelPost';
   if (department === 'Phòng KD1' || department === 'Phòng KDM') return 'J&T';
   return '';
+}
+
+export function getDefaultCarrier(channel: string, department: string): string {
+  return isMarketplaceChannel(channel)
+    ? MARKETPLACE_CARRIER
+    : getDefaultCarrierByDepartment(department);
 }
 
 export const updateRequestSchema = z.object({
@@ -231,6 +305,7 @@ export interface PackingRequestRecord {
   request_code: string;
   requester_name: string;
   department: Department;
+  sales_channel: SalesChannel;
   customer_name: string;
   customer_phone: string;
   shipping_address: string;

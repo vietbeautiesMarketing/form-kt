@@ -28,10 +28,12 @@ import {
   formatFileSize,
   formatVnd,
   getDefaultCarrierByDepartment,
+  isMarketplaceChannel,
   isMissingTrackingCode,
   isTrackingCodeRequired,
   REQUEST_STATUSES,
   ROLE_LABELS,
+  SALES_CHANNELS,
   SHIPPING_CARRIERS,
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
@@ -51,6 +53,18 @@ const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   shipped: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
 };
+
+/** Nhãn kênh bán, chỉ hiện với đơn sàn để kho nhận ra ngay. */
+function SalesChannelBadge({ channel, className = '' }: { channel: string; className?: string }) {
+  if (!isMarketplaceChannel(channel)) return null;
+  return (
+    <span
+      className={`inline-flex rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800 ${className}`}
+    >
+      {channel}
+    </span>
+  );
+}
 
 export function AdminPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -75,6 +89,7 @@ export function AdminPage() {
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [department, setDepartment] = useState('');
+  const [salesChannel, setSalesChannel] = useState('');
   const [status, setStatus] = useState('');
   const [createdByEmailFilter, setCreatedByEmailFilter] = useState('');
   const [dateField, setDateField] = useState<'created_at' | 'desired_delivery_date'>('created_at');
@@ -157,12 +172,13 @@ export function AdminPage() {
     if (debouncedQ) params.set('q', debouncedQ);
     if (department) params.set('department', department);
     if (status) params.set('status', status);
+    if (salesChannel) params.set('salesChannel', salesChannel);
     if (createdByEmailFilter) params.set('createdByEmail', createdByEmailFilter);
     if (dateFrom) params.set('dateFrom', dateFrom);
     if (dateTo) params.set('dateTo', dateTo);
     params.set('dateField', dateField);
     return params;
-  }, [debouncedQ, department, status, createdByEmailFilter, dateFrom, dateTo, dateField]);
+  }, [debouncedQ, department, status, salesChannel, createdByEmailFilter, dateFrom, dateTo, dateField]);
 
   const fetchRequests = useCallback(async () => {
     if (authState !== 'authenticated') return;
@@ -308,6 +324,7 @@ export function AdminPage() {
     setQ('');
     setDebouncedQ('');
     setDepartment('');
+    setSalesChannel('');
     setStatus('');
     setCreatedByEmailFilter('');
     setDateFrom('');
@@ -632,7 +649,7 @@ export function AdminPage() {
         {/* Bộ lọc tìm kiếm */}
         <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
           <div className="grid grid-cols-1 gap-2.5 sm:gap-3 md:grid-cols-12">
-            <div className="relative min-w-0 md:col-span-4">
+            <div className="relative min-w-0 md:col-span-4 lg:col-span-3">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
@@ -644,8 +661,8 @@ export function AdminPage() {
             </div>
 
             <div
-              className={`grid gap-2.5 md:col-span-4 ${
-                isManager ? 'grid-cols-1' : 'grid-cols-2'
+              className={`grid grid-cols-2 gap-2.5 md:col-span-8 lg:col-span-5 ${
+                isManager ? '' : 'md:grid-cols-3'
               }`}
             >
               {!isManager && (
@@ -681,9 +698,27 @@ export function AdminPage() {
                   </option>
                 ))}
               </select>
+
+              <select
+                value={salesChannel}
+                onChange={(e) => {
+                  setSalesChannel(e.target.value);
+                  setPage(1);
+                }}
+                className={`w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-[#E86F33] focus:outline-none ${
+                  isManager ? '' : 'col-span-2 md:col-span-1'
+                }`}
+              >
+                <option value="">Tất cả kênh bán</option>
+                {SALES_CHANNELS.map((channel) => (
+                  <option key={channel} value={channel}>
+                    {channel}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <div className="min-w-0 space-y-2 sm:flex sm:items-center sm:gap-2 sm:space-y-0 md:col-span-4">
+            <div className="min-w-0 space-y-2 sm:flex sm:items-center sm:gap-2 sm:space-y-0 md:col-span-12 lg:col-span-4">
               <select
                 value={dateField}
                 onChange={(e) => {
@@ -790,6 +825,7 @@ export function AdminPage() {
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <span className="font-bold text-[#D4581F]">{item.request_code}</span>
+                      <SalesChannelBadge channel={item.sales_channel} className="ml-2" />
                       {(() => {
                         const carrier =
                           item.shipping_carrier || getDefaultCarrierByDepartment(item.department);
@@ -821,7 +857,10 @@ export function AdminPage() {
                     </span>
                   </div>
                   <div className="mt-1.5 text-sm font-semibold text-slate-900">
-                    {item.customer_name} • <span className="font-medium text-slate-600">{item.customer_phone}</span>
+                    {item.customer_name}
+                    {item.customer_phone && (
+                      <span className="font-medium text-slate-600"> • {item.customer_phone}</span>
+                    )}
                   </div>
                   <div className="mt-0.5 text-xs text-slate-500">
                     {item.requester_name} ({item.department})
@@ -890,7 +929,8 @@ export function AdminPage() {
                       className="cursor-pointer transition hover:bg-orange-50/40"
                     >
                       <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#D4581F]">
-                        {item.request_code}
+                        <div>{item.request_code}</div>
+                        <SalesChannelBadge channel={item.sales_channel} className="mt-1" />
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         {carrier && (
@@ -1062,23 +1102,37 @@ export function AdminPage() {
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500">Khách hàng / Người nhận</div>
+                      <div className="text-xs text-slate-500">Kênh bán</div>
+                      <div className="font-semibold text-slate-900">{detailRequest.sales_channel}</div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-slate-500">
+                        {isMarketplaceChannel(detailRequest.sales_channel)
+                          ? 'Tên tài khoản'
+                          : 'Khách hàng / Người nhận'}
+                      </div>
                       <div className="font-semibold text-slate-900">{detailRequest.customer_name}</div>
                     </div>
-                    <div>
-                      <div className="text-xs text-slate-500">SĐT nhận hàng</div>
-                      <div className="font-semibold text-slate-900">{detailRequest.customer_phone}</div>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <div className="text-xs text-slate-500">Địa chỉ giao hàng</div>
-                      <div className="font-medium text-slate-900">{detailRequest.shipping_address}</div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-slate-500">Số tiền thu COD</div>
-                      <div className="text-base font-bold text-[#D4581F]">
-                        {formatVnd(detailRequest.cod_amount)}
+                    {detailRequest.customer_phone && (
+                      <div>
+                        <div className="text-xs text-slate-500">SĐT nhận hàng</div>
+                        <div className="font-semibold text-slate-900">{detailRequest.customer_phone}</div>
                       </div>
-                    </div>
+                    )}
+                    {detailRequest.shipping_address && (
+                      <div className="sm:col-span-2">
+                        <div className="text-xs text-slate-500">Địa chỉ giao hàng</div>
+                        <div className="font-medium text-slate-900">{detailRequest.shipping_address}</div>
+                      </div>
+                    )}
+                    {!isMarketplaceChannel(detailRequest.sales_channel) && (
+                      <div>
+                        <div className="text-xs text-slate-500">Số tiền thu COD</div>
+                        <div className="text-base font-bold text-[#D4581F]">
+                          {formatVnd(detailRequest.cod_amount)}
+                        </div>
+                      </div>
+                    )}
                     <div>
                       <div className="text-xs text-slate-500">Ngày mong muốn giao</div>
                       <div className="font-semibold text-slate-900">

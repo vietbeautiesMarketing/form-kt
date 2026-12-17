@@ -2,15 +2,18 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   createRequestSchema,
+  DEFAULT_SALES_CHANNEL,
   DEPARTMENTS,
   formatDateTimeVn,
   formatDateVn,
+  getDefaultCarrier,
   getDefaultCarrierByDepartment,
   getLockedDepartment,
   isAllowedMimeType,
   isMissingTrackingCode,
   MAX_FILE_SIZE_BYTES,
   REQUEST_STATUSES,
+  SALES_CHANNELS,
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
   updateRequestSchema,
@@ -65,6 +68,7 @@ function buildFilterWhereClause(params: {
   q?: string;
   department?: string;
   status?: string;
+  salesChannel?: string;
   dateFrom?: string;
   dateTo?: string;
   dateField?: string;
@@ -106,6 +110,11 @@ function buildFilterWhereClause(params: {
   if (params.status && (REQUEST_STATUSES as readonly string[]).includes(params.status)) {
     conditions.push('status = ?');
     bindings.push(params.status);
+  }
+
+  if (params.salesChannel && (SALES_CHANNELS as readonly string[]).includes(params.salesChannel)) {
+    conditions.push('sales_channel = ?');
+    bindings.push(params.salesChannel);
   }
 
   const useDeliveryDate = params.dateField === 'desired_delivery_date';
@@ -311,7 +320,10 @@ app.post('/api/requests', requireAuth, async (c) => {
     return c.json({ error: 'Dữ liệu gửi lên không phải JSON hợp lệ' }, 400);
   }
 
-  const parsed = createRequestSchema.safeParse(body);
+  // Tab đang mở bản cũ chưa gửi kênh bán -> coi là đơn thường
+  const parsed = createRequestSchema.safeParse(
+    body && typeof body === 'object' ? { salesChannel: DEFAULT_SALES_CHANNEL, ...body } : body
+  );
   if (!parsed.success) {
     const firstIssue = parsed.error.issues[0];
     return c.json(
@@ -342,21 +354,22 @@ app.post('/api/requests', requireAuth, async (c) => {
 
   const requestId = crypto.randomUUID();
   const now = new Date().toISOString();
-  const defaultCarrier = getDefaultCarrierByDepartment(data.department);
+  const defaultCarrier = getDefaultCarrier(data.salesChannel, data.department);
 
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `INSERT INTO packing_requests (
-        id, request_code, requester_name, department,
+        id, request_code, requester_name, department, sales_channel,
         customer_name, customer_phone, shipping_address,
         items_text, cod_amount, desired_delivery_date,
         note_text, status, shipping_carrier, tracking_code, admin_note, created_by_email, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '', '', ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, '', ?, ?, ?)`
     ).bind(
       requestId,
       data.requestCode,
       data.requesterName,
       data.department,
+      data.salesChannel,
       data.customerName,
       data.customerPhone,
       data.shippingAddress,
@@ -365,6 +378,7 @@ app.post('/api/requests', requireAuth, async (c) => {
       data.desiredDeliveryDate,
       data.noteText ?? '',
       defaultCarrier,
+      data.trackingCode,
       user.email,
       now,
       now
@@ -427,6 +441,7 @@ app.get('/api/admin/requests', async (c) => {
   const user = c.get('user');
   const q = c.req.query('q');
   const status = c.req.query('status');
+  const salesChannel = c.req.query('salesChannel');
   const dateFrom = c.req.query('dateFrom');
   const dateTo = c.req.query('dateTo');
   const dateField = c.req.query('dateField');
@@ -454,6 +469,7 @@ app.get('/api/admin/requests', async (c) => {
   const { whereSql, bindings } = buildFilterWhereClause({
     q,
     status,
+    salesChannel,
     dateFrom,
     dateTo,
     dateField,
@@ -659,6 +675,7 @@ app.get('/api/admin/export.csv', async (c) => {
     const { whereSql, bindings } = buildFilterWhereClause({
       q: c.req.query('q'),
       status: c.req.query('status'),
+      salesChannel: c.req.query('salesChannel'),
       dateFrom: c.req.query('dateFrom'),
       dateTo: c.req.query('dateTo'),
       dateField: c.req.query('dateField'),
@@ -681,11 +698,12 @@ app.get('/api/admin/export.csv', async (c) => {
     'Ngày tạo',
     'Email người tạo',
     'Trạng thái',
+    'Kênh bán',
     'Đơn vị vận chuyển',
     'Mã vận đơn',
     'Phòng ban',
     'Người yêu cầu',
-    'Khách hàng / Người nhận',
+    'Khách hàng / Tên tài khoản',
     'SĐT nhận hàng',
     'Địa chỉ giao hàng',
     'Tên hàng hóa',
@@ -703,6 +721,7 @@ app.get('/api/admin/export.csv', async (c) => {
       formatDateTimeVn(r.created_at),
       r.created_by_email,
       STATUS_LABELS[r.status as RequestStatus] ?? r.status,
+      r.sales_channel,
       r.shipping_carrier || getDefaultCarrierByDepartment(r.department),
       r.tracking_code ?? '',
       r.department,
