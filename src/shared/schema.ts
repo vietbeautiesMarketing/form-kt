@@ -51,6 +51,53 @@ export const attachmentInputSchema = z.object({
 
 export type AttachmentInput = z.infer<typeof attachmentInputSchema>;
 
+export const SHIPPING_LABEL_KIND = 'shipping_label';
+
+export const MAX_ITEMS = 50;
+
+export const requestItemSchema = z.object({
+  name: z
+    .string()
+    .transform((val) => val.replace(/\s+/g, ' ').trim())
+    .pipe(z.string().min(1, 'Vui lòng nhập Tên hàng hóa').max(300, 'Tên hàng hóa tối đa 300 ký tự')),
+  quantity: z
+    .number({ invalid_type_error: 'Vui lòng nhập Số lượng' })
+    .int('Số lượng phải là số nguyên')
+    .min(1, 'Số lượng phải từ 1 trở lên')
+    .max(100_000, 'Số lượng vượt quá giới hạn'),
+});
+
+export type RequestItem = z.infer<typeof requestItemSchema>;
+
+export function formatItemsText(items: RequestItem[]): string {
+  return items.map((item) => `${item.name} x${item.quantity}`).join('\n');
+}
+
+export function getTotalQuantity(items: RequestItem[]): number {
+  return items.reduce((sum, item) => sum + item.quantity, 0);
+}
+
+/** Đơn cũ chỉ có items_text (không tách số lượng) -> trả về null. */
+export function parseStoredItems(itemsJson: string | null | undefined): RequestItem[] | null {
+  if (!itemsJson) return null;
+  try {
+    const parsed = z.array(requestItemSchema).min(1).safeParse(JSON.parse(itemsJson));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export const NO_NOTE_TEXT = 'Không';
+
+/** Có file đính kèm thêm thì ghi chú phải nêu rõ gồm những file gì. */
+export function getNoteError(noteText: string, attachments: unknown[]): string | null {
+  const isNoNote = noteText.trim().toLowerCase() === NO_NOTE_TEXT.toLowerCase();
+  return attachments.length > 0 && isNoNote
+    ? 'Đơn có file đính kèm, vui lòng ghi chú gồm những file gì'
+    : null;
+}
+
 export const DEFAULT_SALES_CHANNEL = 'Đơn thường';
 export const SALES_CHANNELS = [DEFAULT_SALES_CHANNEL, 'TikTok', 'Shopee', 'Sàn khác'] as const;
 export type SalesChannel = (typeof SALES_CHANNELS)[number];
@@ -77,16 +124,21 @@ const commonRequestSchema = z.object({
   department: z.enum(DEPARTMENTS, {
     errorMap: () => ({ message: 'Vui lòng chọn Phòng ban' }),
   }),
-  itemsText: z
-    .string()
-    .trim()
-    .min(1, 'Vui lòng nhập Tên hàng hóa')
-    .max(5000),
+  items: z
+    .array(requestItemSchema, {
+      required_error: 'Form đã có bản mới, vui lòng tải lại trang rồi gửi lại',
+    })
+    .min(1, 'Vui lòng nhập ít nhất 1 hàng hóa')
+    .max(MAX_ITEMS, `Tối đa ${MAX_ITEMS} dòng hàng hóa`),
   desiredDeliveryDate: z
     .string()
     .trim()
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Vui lòng chọn Ngày mong muốn giao hợp lệ'),
-  noteText: z.string().trim().max(2000).optional().default(''),
+  noteText: z
+    .string({ required_error: 'Vui lòng điền Ghi chú hoặc chọn "Không có"' })
+    .trim()
+    .min(1, 'Vui lòng điền Ghi chú hoặc chọn "Không có"')
+    .max(2000),
   attachments: z
     .array(attachmentInputSchema)
     .max(MAX_ATTACHMENTS, `Tối đa ${MAX_ATTACHMENTS} file đính kèm`)
@@ -94,15 +146,14 @@ const commonRequestSchema = z.object({
     .default([]),
 });
 
-const requiredAddressSchema = z
-  .string({ required_error: 'Vui lòng nhập Địa chỉ giao hàng' })
-  .trim()
-  .min(1, 'Vui lòng nhập Địa chỉ giao hàng')
-  .max(500);
+const requiredShippingLabelSchema = z.object(attachmentInputSchema.shape, {
+  required_error: 'Vui lòng đính kèm Phiếu giao hàng của sàn',
+});
 
 const directRequestSchema = commonRequestSchema.extend({
   salesChannel: z.literal(DEFAULT_SALES_CHANNEL),
   trackingCode: ignored(''),
+  shippingLabel: z.unknown().transform(() => undefined),
   customerName: z
     .string()
     .trim()
@@ -120,7 +171,7 @@ const directRequestSchema = commonRequestSchema.extend({
       },
       { message: 'Số điện thoại không hợp lệ (cần 9–11 chữ số)' }
     ),
-  shippingAddress: requiredAddressSchema,
+  shippingAddress: z.string().trim().min(1, 'Vui lòng nhập Địa chỉ giao hàng').max(500),
   codAmount: z
     .number({ invalid_type_error: 'Số tiền thu COD phải là số' })
     .int('Số tiền thu COD phải là số nguyên')
@@ -150,14 +201,17 @@ export const createRequestSchema = z.discriminatedUnion(
     marketplaceRequestSchema.extend({
       salesChannel: z.literal('TikTok'),
       shippingAddress: ignored(''),
+      shippingLabel: requiredShippingLabelSchema,
     }),
     marketplaceRequestSchema.extend({
       salesChannel: z.literal('Shopee'),
-      shippingAddress: requiredAddressSchema,
+      shippingAddress: ignored(''),
+      shippingLabel: requiredShippingLabelSchema,
     }),
     marketplaceRequestSchema.extend({
       salesChannel: z.literal('Sàn khác'),
       shippingAddress: z.string().trim().max(500).optional().default(''),
+      shippingLabel: attachmentInputSchema.optional(),
     }),
   ],
   {
@@ -206,6 +260,18 @@ export function isMissingTrackingCode(existing: ShippingState, next: ShippingSta
   return !alreadyMissing;
 }
 
+/** Đơn đã giao qua J&T/ViettelPost... mà kho chưa nhập cước (đơn sàn & giao trực tiếp không nhắc). */
+export function isShippingFeeMissing(
+  record: Pick<PackingRequestRecord, 'status' | 'shipping_carrier' | 'sales_channel' | 'shipping_fee'>
+): boolean {
+  return (
+    record.status === 'shipped' &&
+    record.shipping_fee == null &&
+    !isMarketplaceChannel(record.sales_channel) &&
+    record.shipping_carrier !== DIRECT_DELIVERY_CARRIER
+  );
+}
+
 export function getDefaultCarrierByDepartment(department: string): string {
   if (department === 'Phòng KD2') return 'ViettelPost';
   if (department === 'Phòng KD1' || department === 'Phòng KDM') return 'J&T';
@@ -222,6 +288,13 @@ export const updateRequestSchema = z.object({
   status: z.enum(REQUEST_STATUSES).optional(),
   shippingCarrier: z.string().trim().max(60, 'Đơn vị vận chuyển tối đa 60 ký tự').optional(),
   trackingCode: z.string().trim().max(120, 'Mã vận đơn tối đa 120 ký tự').optional(),
+  shippingFee: z
+    .number({ invalid_type_error: 'Phí cước phải là số' })
+    .int('Phí cước phải là số nguyên')
+    .min(0, 'Phí cước không được âm')
+    .max(100_000_000, 'Phí cước vượt quá giới hạn')
+    .nullable()
+    .optional(),
   adminNote: z.string().trim().max(2000).optional(),
 });
 
@@ -236,6 +309,16 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   manager: 'Trưởng phòng',
   staff: 'Nhân viên',
 };
+
+/** Nhân viên không được xem phí cước. */
+export function canViewShippingFee(role: UserRole): boolean {
+  return role !== 'staff';
+}
+
+/** Tổng phí cước: Admin xem mọi phòng, Trưởng phòng chỉ xem phòng mình. */
+export function canViewShippingFeeTotal(role: UserRole): boolean {
+  return role === 'admin' || role === 'manager';
+}
 
 export const upsertUserRoleSchema = z
   .object({
@@ -310,12 +393,15 @@ export interface PackingRequestRecord {
   customer_phone: string;
   shipping_address: string;
   items_text: string;
+  items_json: string;
   cod_amount: number;
   desired_delivery_date: string;
   note_text: string;
   status: RequestStatus;
   shipping_carrier: string;
   tracking_code: string;
+  /** null: chưa nhập; không có trường này nếu tài khoản không được xem */
+  shipping_fee?: number | null;
   admin_note: string;
   created_by_email: string;
   created_at: string;
@@ -330,6 +416,7 @@ export interface AttachmentRecord {
   file_name: string;
   content_type: string;
   file_size: number;
+  kind: string;
   created_at: string;
 }
 
@@ -341,6 +428,8 @@ export interface RequestStats {
   cancelledCount: number;
   /** Không tính đơn đã hủy */
   totalCod: number;
+  /** Chỉ trả về cho Admin / Trưởng phòng; tính cả đơn hủy đã nhập cước */
+  shippingFeeByDepartment?: { department: string; total: number }[];
 }
 
 export function formatVnd(amount: number): string {

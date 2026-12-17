@@ -3,6 +3,7 @@ import {
   formatDateVn,
   formatVnd,
   getDefaultCarrier,
+  getTotalQuantity,
   isMarketplaceChannel,
   type AttachmentInput,
   type CreateRequestInput,
@@ -242,11 +243,8 @@ export async function sendNewRequestTelegram(
   }
 ): Promise<{ ok: boolean; results: TelegramSendResult[] }> {
   const { data, attachments } = record;
-  const itemsLines = data.itemsText
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line, i) => `  ${i + 1}. ${escapeTelegramHtml(line)}`)
+  const itemsLines = data.items
+    .map((item, i) => `  ${i + 1}. ${escapeTelegramHtml(item.name)} x${item.quantity}`)
     .join('\n');
 
   const isMarketplace = isMarketplaceChannel(data.salesChannel);
@@ -281,6 +279,7 @@ export async function sendNewRequestTelegram(
     ``,
     `<b>Danh sách hàng hóa:</b>`,
     itemsLines,
+    `<b>Tổng số lượng:</b> ${getTotalQuantity(data.items)}`,
   ];
 
   if (data.noteText) {

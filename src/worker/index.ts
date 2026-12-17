@@ -1,19 +1,26 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  canViewShippingFee,
+  canViewShippingFeeTotal,
   createRequestSchema,
   DEFAULT_SALES_CHANNEL,
   DEPARTMENTS,
   formatDateTimeVn,
   formatDateVn,
+  formatItemsText,
   getDefaultCarrier,
   getDefaultCarrierByDepartment,
   getLockedDepartment,
+  getNoteError,
+  getTotalQuantity,
   isAllowedMimeType,
   isMissingTrackingCode,
   MAX_FILE_SIZE_BYTES,
+  parseStoredItems,
   REQUEST_STATUSES,
   SALES_CHANNELS,
+  SHIPPING_LABEL_KIND,
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
   updateRequestSchema,
@@ -62,6 +69,20 @@ function canAccessRequest(
     return Boolean(user.department) && req.department === user.department;
   }
   return req.created_by_email.trim().toLowerCase() === user.email.toLowerCase();
+}
+
+function hideShippingFee(user: AuthUser, record: PackingRequestRecord): PackingRequestRecord {
+  if (canViewShippingFee(user.role)) return record;
+  const { shipping_fee: _hidden, ...rest } = record;
+  return rest;
+}
+
+/** Mốc thay đổi gần nhất; mọi lần tạo/cập nhật đơn đều ghi updated_at (có index). */
+async function getRequestsVersion(db: D1Database): Promise<string> {
+  const row = await db
+    .prepare('SELECT MAX(updated_at) AS version FROM packing_requests')
+    .first<{ version: string | null }>();
+  return row?.version ?? '';
 }
 
 function buildFilterWhereClause(params: {
@@ -342,7 +363,17 @@ app.post('/api/requests', requireAuth, async (c) => {
     department: getLockedDepartment(user) ?? parsed.data.department,
   };
 
-  for (const att of data.attachments) {
+  const noteError = getNoteError(data.noteText, data.attachments);
+  if (noteError) {
+    return c.json({ error: noteError }, 400);
+  }
+
+  const files = [
+    ...(data.shippingLabel ? [{ ...data.shippingLabel, kind: SHIPPING_LABEL_KIND }] : []),
+    ...data.attachments.map((att) => ({ ...att, kind: '' })),
+  ];
+
+  for (const att of files) {
     const obj = await c.env.BUCKET.head(att.r2Key);
     if (!obj) {
       return c.json(
@@ -361,9 +392,9 @@ app.post('/api/requests', requireAuth, async (c) => {
       `INSERT INTO packing_requests (
         id, request_code, requester_name, department, sales_channel,
         customer_name, customer_phone, shipping_address,
-        items_text, cod_amount, desired_delivery_date,
+        items_text, items_json, cod_amount, desired_delivery_date,
         note_text, status, shipping_carrier, tracking_code, admin_note, created_by_email, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, '', ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, '', ?, ?, ?)`
     ).bind(
       requestId,
       data.requestCode,
@@ -373,10 +404,11 @@ app.post('/api/requests', requireAuth, async (c) => {
       data.customerName,
       data.customerPhone,
       data.shippingAddress,
-      data.itemsText,
+      formatItemsText(data.items),
+      JSON.stringify(data.items),
       data.codAmount,
       data.desiredDeliveryDate,
-      data.noteText ?? '',
+      data.noteText,
       defaultCarrier,
       data.trackingCode,
       user.email,
@@ -385,12 +417,12 @@ app.post('/api/requests', requireAuth, async (c) => {
     ),
   ];
 
-  for (const att of data.attachments) {
+  for (const att of files) {
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO request_attachments (
-          id, request_id, r2_key, file_name, content_type, file_size, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+          id, request_id, r2_key, file_name, content_type, file_size, kind, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         crypto.randomUUID(),
         requestId,
@@ -398,6 +430,7 @@ app.post('/api/requests', requireAuth, async (c) => {
         att.fileName,
         att.contentType,
         att.fileSize,
+        att.kind,
         now
       )
     );
@@ -411,7 +444,7 @@ app.post('/api/requests', requireAuth, async (c) => {
       createdAt: now,
       createdByEmail: user.email,
       data,
-      attachments: data.attachments,
+      attachments: files,
     }).catch((err) => {
       console.error('Lỗi gửi thông báo Telegram:', err);
     })
@@ -437,6 +470,11 @@ app.get('/api/admin/me', (c) => {
   return c.json({ user, email: user.email });
 });
 
+// Dashboard hỏi mỗi 5 giây; chỉ tải lại danh sách khi mốc này đổi
+app.get('/api/admin/requests-version', async (c) => {
+  return c.json({ version: await getRequestsVersion(c.env.DB) });
+});
+
 app.get('/api/admin/requests', async (c) => {
   const user = c.get('user');
   const q = c.req.query('q');
@@ -456,8 +494,12 @@ app.get('/api/admin/requests', async (c) => {
     c.req.query('createdByEmail')
   );
 
+  // Lấy mốc trước khi đọc danh sách để không bỏ sót đơn tạo giữa chừng
+  const version = await getRequestsVersion(c.env.DB);
+
   if (scope.emptyResult) {
     return c.json({
+      version,
       items: [],
       total: 0,
       page,
@@ -500,6 +542,20 @@ app.get('/api/admin/requests', async (c) => {
       totalCod: number;
     }>();
 
+  let shippingFeeByDepartment: { department: string; total: number }[] | undefined;
+  if (canViewShippingFeeTotal(user.role)) {
+    const feeRows = await c.env.DB.prepare(
+      `SELECT department, COALESCE(SUM(shipping_fee), 0) AS total
+       FROM packing_requests
+       ${whereSql}
+       GROUP BY department
+       ORDER BY department`
+    )
+      .bind(...bindings)
+      .all<{ department: string; total: number }>();
+    shippingFeeByDepartment = feeRows.results ?? [];
+  }
+
   const listResult = await c.env.DB.prepare(
     `SELECT
       r.*,
@@ -513,7 +569,8 @@ app.get('/api/admin/requests', async (c) => {
     .all<PackingRequestRecord>();
 
   return c.json({
-    items: listResult.results ?? [],
+    version,
+    items: (listResult.results ?? []).map((r) => hideShippingFee(user, r)),
     total: statsRow?.totalCount ?? 0,
     page,
     pageSize,
@@ -524,6 +581,7 @@ app.get('/api/admin/requests', async (c) => {
       shippedCount: statsRow?.shippedCount ?? 0,
       cancelledCount: statsRow?.cancelledCount ?? 0,
       totalCod: statsRow?.totalCod ?? 0,
+      shippingFeeByDepartment,
     },
   });
 });
@@ -544,13 +602,13 @@ app.get('/api/admin/requests/:id', async (c) => {
   }
 
   const attachmentsResult = await c.env.DB.prepare(
-    'SELECT * FROM request_attachments WHERE request_id = ? ORDER BY created_at ASC'
+    'SELECT * FROM request_attachments WHERE request_id = ? ORDER BY kind DESC, created_at ASC'
   )
     .bind(id)
     .all<AttachmentRecord>();
 
   return c.json({
-    request,
+    request: hideShippingFee(user, request),
     attachments: attachmentsResult.results ?? [],
   });
 });
@@ -590,6 +648,8 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
     parsed.data.trackingCode !== undefined
       ? parsed.data.trackingCode
       : existing.tracking_code ?? '';
+  const nextShippingFee =
+    parsed.data.shippingFee !== undefined ? parsed.data.shippingFee : existing.shipping_fee ?? null;
   const nextAdminNote =
     parsed.data.adminNote !== undefined ? parsed.data.adminNote : existing.admin_note;
 
@@ -606,9 +666,9 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
-    'UPDATE packing_requests SET status = ?, shipping_carrier = ?, tracking_code = ?, admin_note = ?, updated_at = ? WHERE id = ?'
+    'UPDATE packing_requests SET status = ?, shipping_carrier = ?, tracking_code = ?, shipping_fee = ?, admin_note = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(nextStatus, nextShippingCarrier, nextTrackingCode, nextAdminNote, now, id)
+    .bind(nextStatus, nextShippingCarrier, nextTrackingCode, nextShippingFee, nextAdminNote, now, id)
     .run();
 
   return c.json({
@@ -616,6 +676,7 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
     status: nextStatus,
     shipping_carrier: nextShippingCarrier,
     tracking_code: nextTrackingCode,
+    shipping_fee: nextShippingFee,
     admin_note: nextAdminNote,
     updated_at: now,
   });
@@ -693,6 +754,7 @@ app.get('/api/admin/export.csv', async (c) => {
     rowsResults = rows.results ?? [];
   }
 
+  const showFee = canViewShippingFee(user.role);
   const headerRow = [
     'Mã phiếu yêu cầu',
     'Ngày tạo',
@@ -701,12 +763,14 @@ app.get('/api/admin/export.csv', async (c) => {
     'Kênh bán',
     'Đơn vị vận chuyển',
     'Mã vận đơn',
+    ...(showFee ? ['Phí cước (VNĐ)'] : []),
     'Phòng ban',
     'Người yêu cầu',
     'Khách hàng / Tên tài khoản',
     'SĐT nhận hàng',
     'Địa chỉ giao hàng',
     'Tên hàng hóa',
+    'Tổng số lượng',
     'Số tiền thu COD (VNĐ)',
     'Ngày mong muốn giao',
     'Ghi chú Sales',
@@ -715,8 +779,9 @@ app.get('/api/admin/export.csv', async (c) => {
     .map(escapeCsvCell)
     .join(',');
 
-  const dataRows = rowsResults.map((r) =>
-    [
+  const dataRows = rowsResults.map((r) => {
+    const items = parseStoredItems(r.items_json);
+    return [
       r.request_code,
       formatDateTimeVn(r.created_at),
       r.created_by_email,
@@ -724,20 +789,22 @@ app.get('/api/admin/export.csv', async (c) => {
       r.sales_channel,
       r.shipping_carrier || getDefaultCarrierByDepartment(r.department),
       r.tracking_code ?? '',
+      ...(showFee ? [r.shipping_fee ?? ''] : []),
       r.department,
       r.requester_name,
       r.customer_name,
       r.customer_phone,
       r.shipping_address,
       r.items_text,
+      items ? getTotalQuantity(items) : '',
       r.cod_amount,
       formatDateVn(r.desired_delivery_date),
       r.note_text,
       r.admin_note,
     ]
       .map(escapeCsvCell)
-      .join(',')
-  );
+      .join(',');
+  });
 
   const csvContent = '\uFEFF' + [headerRow, ...dataRows].join('\r\n');
   const today = new Date().toISOString().slice(0, 10);

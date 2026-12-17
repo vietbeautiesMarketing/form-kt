@@ -19,10 +19,12 @@ import {
   formatDateTimeVn,
   formatFileSize,
   getLockedDepartment,
+  getNoteError,
   isAllowedMimeType,
   isMarketplaceChannel,
   MAX_ATTACHMENTS,
   MAX_FILE_SIZE_BYTES,
+  NO_NOTE_TEXT,
   SALES_CHANNELS,
   type AttachmentInput,
   type AuthUser,
@@ -30,7 +32,9 @@ import {
 } from '../../shared/schema';
 import { BrandHeader } from '../components/BrandHeader';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
+import { EMPTY_ITEM_ROW, ItemRowsInput, type ItemRow } from '../components/ItemRowsInput';
 import { compressImageIfNeeded } from '../utils/imageCompress';
+import { formatDigitsWithDots } from '../utils/number';
 
 interface UploadedFileItem extends AttachmentInput {
   previewUrl?: string;
@@ -45,9 +49,10 @@ interface FormState {
   customerName: string;
   customerPhone: string;
   shippingAddress: string;
-  itemsText: string;
+  items: ItemRow[];
   codRaw: string;
   desiredDeliveryDate: string;
+  noteMode: '' | 'none' | 'has';
   noteText: string;
 }
 
@@ -60,9 +65,10 @@ const INITIAL_FORM: FormState = {
   customerName: '',
   customerPhone: '',
   shippingAddress: '',
-  itemsText: '',
+  items: [EMPTY_ITEM_ROW],
   codRaw: '',
   desiredDeliveryDate: '',
+  noteMode: '',
   noteText: '',
 };
 
@@ -75,11 +81,41 @@ function withUserDefaults(form: FormState, user: AuthUser): FormState {
   };
 }
 
-function formatDigitsWithDots(digitsOnly: string): string {
-  if (!digitsOnly) return '';
-  const num = Number(digitsOnly);
-  if (!Number.isFinite(num)) return digitsOnly;
-  return new Intl.NumberFormat('vi-VN').format(num);
+async function uploadFileToServer(original: File, uploadFile: File): Promise<UploadedFileItem> {
+  const contentType = uploadFile.type || original.type || 'application/octet-stream';
+  if (!isAllowedMimeType(contentType)) {
+    throw new Error(
+      `Tệp "${original.name}" không đúng định dạng hỗ trợ (ảnh, PDF, Word, Excel, TXT/CSV).`
+    );
+  }
+  if (uploadFile.size === 0 || uploadFile.size > MAX_FILE_SIZE_BYTES) {
+    throw new Error(`Tệp "${uploadFile.name}" phải có dung lượng từ 1 B đến 25 MB.`);
+  }
+
+  const res = await fetch('/api/uploads', {
+    method: 'POST',
+    headers: {
+      'Content-Type': contentType,
+      'X-File-Name': encodeURIComponent(uploadFile.name),
+    },
+    body: uploadFile,
+  });
+  const payload = (await res.json()) as Partial<AttachmentInput> & { error?: string };
+  if (!res.ok || !payload.r2Key) {
+    throw new Error(payload.error || `Không thể tải lên tệp "${uploadFile.name}"`);
+  }
+
+  return {
+    r2Key: payload.r2Key,
+    fileName: payload.fileName || uploadFile.name,
+    contentType: payload.contentType || contentType,
+    fileSize: payload.fileSize || uploadFile.size,
+    previewUrl: contentType.startsWith('image/') ? URL.createObjectURL(uploadFile) : undefined,
+  };
+}
+
+function toAttachmentInput({ r2Key, fileName, contentType, fileSize }: UploadedFileItem): AttachmentInput {
+  return { r2Key, fileName, contentType, fileSize };
 }
 
 export function FormPage() {
@@ -87,6 +123,8 @@ export function FormPage() {
   const [authChecking, setAuthChecking] = useState(true);
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [attachments, setAttachments] = useState<UploadedFileItem[]>([]);
+  const [shippingLabel, setShippingLabel] = useState<UploadedFileItem | null>(null);
+  const [labelUploading, setLabelUploading] = useState(false);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -99,6 +137,7 @@ export function FormPage() {
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const labelInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<UploadedFileItem[]>([]);
   attachmentsRef.current = attachments;
 
@@ -138,6 +177,41 @@ export function FormPage() {
     setAuthUser(null);
     // Không giữ tên & phòng ban của tài khoản cũ khi đăng nhập tài khoản khác
     setForm((prev) => ({ ...prev, requesterName: '', department: '' }));
+  }
+
+  /** Xóa lỗi của một trường, gồm cả lỗi con dạng "items.0.name" */
+  function clearFieldErrors(field: string) {
+    setFieldErrors((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).filter(([key]) => key !== field && !key.startsWith(`${field}.`))
+      )
+    );
+  }
+
+  function handleNoteModeChange(noteMode: 'none' | 'has') {
+    setForm((prev) => ({ ...prev, noteMode }));
+    clearFieldErrors('noteText');
+  }
+
+  async function handleLabelSelected(file: File | undefined) {
+    if (!file) return;
+    setLabelUploading(true);
+    clearFieldErrors('shippingLabel');
+    try {
+      // Không nén để mã vạch trên phiếu in ra vẫn nét
+      setShippingLabel(await uploadFileToServer(file, file));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Lỗi tải phiếu lên máy chủ';
+      setFieldErrors((prev) => ({ ...prev, shippingLabel: message }));
+    } finally {
+      setLabelUploading(false);
+      if (labelInputRef.current) labelInputRef.current.value = '';
+    }
+  }
+
+  function clearShippingLabel() {
+    if (shippingLabel?.previewUrl) URL.revokeObjectURL(shippingLabel.previewUrl);
+    setShippingLabel(null);
   }
 
   function updateField<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -184,48 +258,13 @@ export function FormPage() {
     }
 
     for (const file of files) {
-      const initialType = file.type || 'application/octet-stream';
-      if (!isAllowedMimeType(initialType)) {
-        setUploadError(`Tệp "${file.name}" không đúng định dạng hỗ trợ (ảnh, PDF, Word, Excel, TXT/CSV).`);
-        continue;
-      }
-
       setUploadingCount((c) => c + 1);
       try {
-        const uploadFile = await compressImageIfNeeded(file);
-        const contentType = uploadFile.type || initialType;
-
-        if (uploadFile.size === 0 || uploadFile.size > MAX_FILE_SIZE_BYTES) {
-          throw new Error(`Tệp "${uploadFile.name}" phải có dung lượng từ 1 B đến 25 MB.`);
-        }
-
-        const res = await fetch('/api/uploads', {
-          method: 'POST',
-          headers: {
-            'Content-Type': contentType,
-            'X-File-Name': encodeURIComponent(uploadFile.name),
-          },
-          body: uploadFile,
-        });
-
-        const payload = (await res.json()) as Partial<AttachmentInput> & { error?: string };
-        if (!res.ok || !payload.r2Key) {
-          throw new Error(payload.error || `Không thể tải lên tệp "${uploadFile.name}"`);
-        }
-
-        const previewUrl = contentType.startsWith('image/')
-          ? URL.createObjectURL(uploadFile)
-          : undefined;
-        setAttachments((prev) => [
-          ...prev,
-          {
-            r2Key: payload.r2Key!,
-            fileName: payload.fileName || uploadFile.name,
-            contentType: payload.contentType || contentType,
-            fileSize: payload.fileSize || uploadFile.size,
-            previewUrl,
-          },
-        ]);
+        const uploaded = await uploadFileToServer(file, await compressImageIfNeeded(file));
+        setAttachments((prev) => [...prev, uploaded]);
+        clearFieldErrors('noteText');
+        // Có file thì phải ghi chú gồm những file gì
+        setForm((prev) => ({ ...prev, noteMode: 'has' }));
       } catch (err) {
         setUploadError(err instanceof Error ? err.message : 'Lỗi tải tệp lên máy chủ');
       } finally {
@@ -252,6 +291,7 @@ export function FormPage() {
     }
     setForm(authUser ? withUserDefaults(INITIAL_FORM, authUser) : INITIAL_FORM);
     setAttachments([]);
+    clearShippingLabel();
     setFieldErrors({});
     setUploadError(null);
     setSubmitError(null);
@@ -261,12 +301,14 @@ export function FormPage() {
     e.preventDefault();
     setSubmitError(null);
 
-    if (uploadingCount > 0) {
+    if (uploadingCount > 0 || labelUploading) {
       setSubmitError('Vui lòng đợi các tệp đính kèm tải lên hoàn tất.');
       return;
     }
 
     const codAmount = form.codRaw === '' ? Number.NaN : Number(form.codRaw);
+    const noteText =
+      form.noteMode === 'none' ? NO_NOTE_TEXT : form.noteMode === 'has' ? form.noteText : '';
     const payload = {
       salesChannel: form.salesChannel,
       trackingCode: form.trackingCode,
@@ -276,23 +318,23 @@ export function FormPage() {
       customerName: form.customerName,
       customerPhone: form.customerPhone,
       shippingAddress: form.shippingAddress,
-      itemsText: form.itemsText,
+      items: form.items.map((row) => ({
+        name: row.name,
+        quantity: row.quantity === '' ? Number.NaN : Number(row.quantity),
+      })),
       codAmount,
       desiredDeliveryDate: form.desiredDeliveryDate,
-      noteText: form.noteText,
-      attachments: attachments.map(({ r2Key, fileName, contentType, fileSize }) => ({
-        r2Key,
-        fileName,
-        contentType,
-        fileSize,
-      })),
+      noteText,
+      shippingLabel: shippingLabel ? toAttachmentInput(shippingLabel) : undefined,
+      attachments: attachments.map(toAttachmentInput),
     };
 
     const parsed = createRequestSchema.safeParse(payload);
-    if (!parsed.success) {
-      const errors: Record<string, string> = {};
-      for (const issue of parsed.error.issues) {
-        const key = String(issue.path[0] || '');
+    const noteError = getNoteError(noteText, attachments);
+    if (!parsed.success || noteError) {
+      const errors: Record<string, string> = noteError ? { noteText: noteError } : {};
+      for (const issue of parsed.error?.issues ?? []) {
+        const key = issue.path[0] === 'items' ? issue.path.join('.') : String(issue.path[0] || '');
         if (key && !errors[key]) {
           errors[key] = issue.message;
         }
@@ -415,8 +457,11 @@ export function FormPage() {
 
   const lockedDepartment = getLockedDepartment(authUser);
   const isMarketplace = isMarketplaceChannel(form.salesChannel);
-  const showAddress = form.salesChannel !== 'TikTok';
-  const addressRequired = !isMarketplace || form.salesChannel === 'Shopee';
+  // TikTok và Shopee: không cần địa chỉ, bắt buộc có phiếu giao hàng của sàn
+  const labelRequired = form.salesChannel === 'TikTok' || form.salesChannel === 'Shopee';
+  const showAddress = !labelRequired;
+  const addressRequired = !isMarketplace;
+  const hasItemErrors = Object.keys(fieldErrors).some((key) => key.startsWith('items'));
 
   return (
     <div className="min-h-screen bg-[#FDF4EF] px-4 py-6 sm:py-10">
@@ -695,26 +740,21 @@ export function FormPage() {
           {/* 7. TÊN HÀNG HÓA */}
           <div
             className={`rounded-xl border bg-white p-6 shadow-xs ${
-              fieldErrors.itemsText ? 'border-red-400' : 'border-[#F2D6C8]'
+              hasItemErrors ? 'border-red-400' : 'border-[#F2D6C8]'
             }`}
           >
-            <label htmlFor="itemsText" className="block text-sm font-bold text-slate-900">
+            <div className="text-sm font-bold text-slate-900">
               TÊN HÀNG HÓA <span className="text-red-600">*</span>
-            </label>
-            <p className="mt-0.5 text-xs italic text-slate-500">
-              (*Lưu ý: Mỗi hàng hóa ghi 1 dòng)
-            </p>
-            <textarea
-              id="itemsText"
-              rows={4}
-              value={form.itemsText}
-              onChange={(e) => updateField('itemsText', e.target.value)}
-              placeholder={'Ví dụ:\nOV2 x1\nTinh dầu khuếch tán Xử nữ x1'}
-              className="mt-3 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:ring-2 focus:ring-[#E86F33]/20 focus:outline-none"
+            </div>
+            <ItemRowsInput
+              rows={form.items}
+              onChange={(items) => {
+                setForm((prev) => ({ ...prev, items }));
+                clearFieldErrors('items');
+              }}
+              errors={fieldErrors}
             />
-            {fieldErrors.itemsText && (
-              <p className="mt-2 text-xs text-red-600">{fieldErrors.itemsText}</p>
-            )}
+            {fieldErrors.items && <p className="mt-2 text-xs text-red-600">{fieldErrors.items}</p>}
           </div>
 
           {/* 8. SỐ TIỀN THU COD */}
@@ -768,18 +808,141 @@ export function FormPage() {
             )}
           </div>
 
-          {/* 10. GHI CHÚ (hình ảnh, hồ sơ đính kèm) */}
-          <div className="rounded-xl border border-[#F2D6C8] bg-white p-6 shadow-xs">
-            <div className="block text-sm font-bold text-slate-900">GHI CHÚ</div>
-            <p className="mt-0.5 text-xs italic text-slate-500">(hình ảnh, hồ sơ đính kèm)</p>
+          {/* PHIẾU GIAO HÀNG CỦA SÀN */}
+          {isMarketplace && (
+            <div
+              className={`rounded-xl border bg-white p-6 shadow-xs ${
+                fieldErrors.shippingLabel ? 'border-red-400' : 'border-[#F2D6C8]'
+              }`}
+            >
+              <div className="text-sm font-bold text-slate-900">
+                PHIẾU GIAO HÀNG CỦA SÀN{' '}
+                {labelRequired ? (
+                  <span className="text-red-600">*</span>
+                ) : (
+                  <span className="font-normal text-slate-500">(nếu có)</span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs italic text-slate-500">
+                (file PDF hoặc ảnh phiếu tải từ sàn, để kho in và dán lên kiện)
+              </p>
+              <input
+                ref={labelInputRef}
+                type="file"
+                accept="image/*,.pdf"
+                onChange={(e) => handleLabelSelected(e.target.files?.[0])}
+                className="hidden"
+              />
+              {shippingLabel ? (
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-3">
+                    {shippingLabel.previewUrl ? (
+                      <img
+                        src={shippingLabel.previewUrl}
+                        alt={shippingLabel.fileName}
+                        className="h-10 w-10 shrink-0 rounded-md border border-slate-200 object-cover"
+                      />
+                    ) : (
+                      <FileText className="h-6 w-6 shrink-0 text-slate-500" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-800">
+                        {shippingLabel.fileName}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {formatFileSize(shippingLabel.fileSize)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearShippingLabel}
+                    className="cursor-pointer rounded-md p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
+                    title="Xóa phiếu này"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={labelUploading}
+                  onClick={() => labelInputRef.current?.click()}
+                  className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-[#1A73E8] shadow-2xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {labelUploading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <UploadCloud className="h-4 w-4" />
+                  )}
+                  {labelUploading ? 'Đang tải phiếu lên...' : 'Tải phiếu giao hàng'}
+                </button>
+              )}
+              {fieldErrors.shippingLabel && (
+                <p className="mt-2 text-xs text-red-600">{fieldErrors.shippingLabel}</p>
+              )}
+            </div>
+          )}
 
-            <textarea
-              rows={2}
-              value={form.noteText}
-              onChange={(e) => updateField('noteText', e.target.value)}
-              placeholder="Ghi chú thêm cho bộ phận đóng gói (nếu có)..."
-              className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:bg-white focus:outline-none"
-            />
+          {/* 10. GHI CHÚ (hình ảnh, hồ sơ đính kèm) */}
+          <div
+            className={`rounded-xl border bg-white p-6 shadow-xs ${
+              fieldErrors.noteText ? 'border-red-400' : 'border-[#F2D6C8]'
+            }`}
+          >
+            <div className="block text-sm font-bold text-slate-900">
+              GHI CHÚ <span className="text-red-600">*</span>
+            </div>
+            <p className="mt-0.5 text-xs italic text-slate-500">
+              (có đính kèm file thì ghi rõ gồm những file gì)
+            </p>
+
+            <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-800">
+              <label
+                className={`inline-flex items-center gap-2 ${
+                  attachments.length > 0 ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="noteMode"
+                  checked={form.noteMode === 'none'}
+                  disabled={attachments.length > 0}
+                  onChange={() => handleNoteModeChange('none')}
+                  className="h-4 w-4 accent-[#E86F33]"
+                />
+                Không có
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="radio"
+                  name="noteMode"
+                  checked={form.noteMode === 'has'}
+                  onChange={() => handleNoteModeChange('has')}
+                  className="h-4 w-4 accent-[#E86F33]"
+                />
+                Có ghi chú
+              </label>
+            </div>
+
+            {form.noteMode === 'has' && (
+              <textarea
+                id="noteText"
+                aria-label="Nội dung ghi chú"
+                rows={2}
+                value={form.noteText}
+                onChange={(e) => updateField('noteText', e.target.value)}
+                placeholder={
+                  attachments.length > 0
+                    ? 'Ghi rõ các file đính kèm, ví dụ: 2 ảnh mẫu gói quà, 1 hóa đơn VAT'
+                    : 'Ghi chú thêm cho bộ phận đóng gói...'
+                }
+                className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2 text-sm text-slate-900 placeholder-slate-400 transition focus:border-[#E86F33] focus:bg-white focus:outline-none"
+              />
+            )}
+            {fieldErrors.noteText && (
+              <p className="mt-2 text-xs text-red-600">{fieldErrors.noteText}</p>
+            )}
 
             <div className="mt-4">
               <p className="mb-2 text-xs text-slate-500">
@@ -862,7 +1025,7 @@ export function FormPage() {
           <div className="flex items-center justify-between pt-2">
             <button
               type="submit"
-              disabled={submitting || uploadingCount > 0}
+              disabled={submitting || uploadingCount > 0 || labelUploading}
               className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#E86F33] px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-[#D4581F] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitting ? (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Check,
@@ -20,19 +20,25 @@ import {
   X,
 } from 'lucide-react';
 import {
+  canViewShippingFee,
+  canViewShippingFeeTotal,
   DEPARTMENTS,
   formatDateTimeVn,
   formatDateVn,
   formatFileSize,
   formatVnd,
   getDefaultCarrierByDepartment,
+  getTotalQuantity,
   isMarketplaceChannel,
   isMissingTrackingCode,
+  isShippingFeeMissing,
   isTrackingCodeRequired,
+  parseStoredItems,
   REQUEST_STATUSES,
   ROLE_LABELS,
   SALES_CHANNELS,
   SHIPPING_CARRIERS,
+  SHIPPING_LABEL_KIND,
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
   type AttachmentRecord,
@@ -45,6 +51,10 @@ import {
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
 import { RoleManagerModal } from '../components/RoleManagerModal';
 import { SettingsMenu } from '../components/SettingsMenu';
+import { useLivePolling } from '../utils/livePolling';
+import { formatDigitsWithDots } from '../utils/number';
+
+const NEW_ORDER_HIGHLIGHT_MS = 20_000;
 
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   pending: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -53,15 +63,85 @@ const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
 };
 
-/** Nhãn kênh bán, chỉ hiện với đơn sàn để kho nhận ra ngay. */
+/** Nhãn kênh bán; đơn sàn màu tím để kho nhận ra ngay. */
 function SalesChannelBadge({ channel, className = '' }: { channel: string; className?: string }) {
-  if (!isMarketplaceChannel(channel)) return null;
   return (
     <span
-      className={`inline-flex rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800 ${className}`}
+      className={`inline-flex rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+        isMarketplaceChannel(channel)
+          ? 'border-violet-200 bg-violet-50 text-violet-800'
+          : 'border-slate-200 bg-slate-100 text-slate-600'
+      } ${className}`}
     >
       {channel}
     </span>
+  );
+}
+
+function NewOrderBadge() {
+  return (
+    <span className="ml-2 inline-flex rounded bg-[#E86F33] px-1.5 py-0.5 text-[11px] font-semibold text-white">
+      Mới
+    </span>
+  );
+}
+
+/** Phí cước trong danh sách; server không trả trường này cho Nhân viên nên sẽ không hiện. */
+function ShippingFeeText({ item }: { item: PackingRequestRecord }) {
+  if (item.shipping_fee === undefined) return null;
+  if (item.shipping_fee !== null) {
+    return (
+      <span className="text-xs font-medium text-slate-500">
+        Cước: {formatVnd(item.shipping_fee)}
+      </span>
+    );
+  }
+  return isShippingFeeMissing(item) ? (
+    <span className="text-xs font-medium text-amber-700">Chưa nhập cước</span>
+  ) : null;
+}
+
+/** Hàng hóa kèm số lượng; đơn cũ chưa tách số lượng thì hiện nguyên văn từng dòng. */
+function RequestItems({ request }: { request: PackingRequestRecord }) {
+  const items = parseStoredItems(request.items_json);
+  if (!items) {
+    return (
+      <ol className="mt-2 list-decimal space-y-1 rounded-xl border border-orange-100 bg-orange-50/40 py-3 pl-8 pr-4 text-sm text-slate-900">
+        {request.items_text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line, idx) => (
+            <li key={idx}>{line}</li>
+          ))}
+      </ol>
+    );
+  }
+  return (
+    <table className="mt-2 w-full overflow-hidden rounded-xl bg-orange-50/40 text-sm text-slate-900">
+      <thead className="text-left text-xs text-slate-500">
+        <tr>
+          <th className="px-4 py-2 font-medium">Tên hàng</th>
+          <th className="w-24 px-4 py-2 text-right font-medium">Số lượng</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-orange-100 border-y border-orange-100">
+        {items.map((item, idx) => (
+          <tr key={idx}>
+            <td className="break-words px-4 py-2">
+              {idx + 1}. {item.name}
+            </td>
+            <td className="px-4 py-2 text-right font-semibold">{item.quantity}</td>
+          </tr>
+        ))}
+      </tbody>
+      <tfoot>
+        <tr className="font-bold">
+          <td className="px-4 py-2">Tổng số lượng</td>
+          <td className="px-4 py-2 text-right">{getTotalQuantity(items)}</td>
+        </tr>
+      </tfoot>
+    </table>
   );
 }
 
@@ -110,6 +190,9 @@ export function AdminPage() {
     totalCod: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [newOrderIds, setNewOrderIds] = useState<ReadonlySet<string>>(new Set());
+  const listVersionRef = useRef('');
+  const fetchSeqRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   // Detail modal state
@@ -120,6 +203,7 @@ export function AdminPage() {
   const [editStatus, setEditStatus] = useState<RequestStatus>('pending');
   const [editShippingCarrier, setEditShippingCarrier] = useState('');
   const [editTrackingCode, setEditTrackingCode] = useState('');
+  const [editShippingFee, setEditShippingFee] = useState('');
   const [editAdminNote, setEditAdminNote] = useState('');
   const [copiedTracking, setCopiedTracking] = useState(false);
   const [savingDetail, setSavingDetail] = useState(false);
@@ -179,9 +263,13 @@ export function AdminPage() {
     return params;
   }, [debouncedQ, department, status, salesChannel, createdByEmailFilter, dateFrom, dateTo, dateField]);
 
-  const fetchRequests = useCallback(async () => {
+  /** silent: cập nhật ngầm, không hiện vòng xoay và đánh dấu các đơn vừa có thêm. */
+  const fetchRequests = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     if (authState !== 'authenticated') return;
-    setLoading(true);
+    const seq = ++fetchSeqRef.current;
+    // Đã có lượt tải mới hơn (vd. vừa đổi bộ lọc) thì bỏ kết quả cũ
+    const isStale = () => seq !== fetchSeqRef.current;
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const params = buildFilterQuery();
@@ -193,6 +281,7 @@ export function AdminPage() {
         return;
       }
       const data = (await res.json()) as {
+        version?: string;
         items?: PackingRequestRecord[];
         total?: number;
         stats?: RequestStats;
@@ -201,15 +290,41 @@ export function AdminPage() {
       if (!res.ok) {
         throw new Error(data.error || 'Không thể tải danh sách yêu cầu');
       }
+      if (isStale()) return;
+      const previousVersion = listVersionRef.current;
+      if (silent && previousVersion) {
+        const added = (data.items ?? []).filter((i) => i.created_at > previousVersion);
+        if (added.length > 0) {
+          setNewOrderIds((prev) => new Set([...prev, ...added.map((i) => i.id)]));
+        }
+      }
+      listVersionRef.current = data.version ?? '';
       setItems(data.items ?? []);
       setTotal(data.total ?? 0);
       if (data.stats) setStats(data.stats);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ');
+      if (!isStale()) setError(err instanceof Error ? err.message : 'Lỗi kết nối máy chủ');
     } finally {
-      setLoading(false);
+      if (!isStale()) setLoading(false);
     }
   }, [authState, buildFilterQuery, page, pageSize]);
+
+  useLivePolling(authState === 'authenticated', async () => {
+    const res = await fetch('/api/admin/requests-version');
+    if (res.status === 401) {
+      setAuthState('unauthenticated');
+      return;
+    }
+    if (!res.ok) return;
+    const { version } = (await res.json()) as { version: string };
+    if (version !== listVersionRef.current) await fetchRequests({ silent: true });
+  });
+
+  useEffect(() => {
+    if (newOrderIds.size === 0) return;
+    const timer = setTimeout(() => setNewOrderIds(new Set()), NEW_ORDER_HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [newOrderIds]);
 
   useEffect(() => {
     if (authState === 'authenticated') {
@@ -246,6 +361,7 @@ export function AdminPage() {
           data.request.shipping_carrier || getDefaultCarrierByDepartment(data.request.department)
         );
         setEditTrackingCode(data.request.tracking_code || '');
+        setEditShippingFee(data.request.shipping_fee == null ? '' : String(data.request.shipping_fee));
         setEditAdminNote(data.request.admin_note || '');
         setCopiedTracking(false);
         setTrackingCodeError(false);
@@ -301,6 +417,7 @@ export function AdminPage() {
           status: editStatus,
           shippingCarrier: editShippingCarrier,
           trackingCode: editTrackingCode,
+          shippingFee: editShippingFee === '' ? null : Number(editShippingFee),
           adminNote: editAdminNote,
         }),
       });
@@ -310,7 +427,7 @@ export function AdminPage() {
       }
       setDetailRequest(updated);
       setSaveMessage('Đã lưu cập nhật!');
-      fetchRequests();
+      fetchRequests({ silent: true });
     } catch (err) {
       setSaveFailed(true);
       setSaveMessage(err instanceof Error ? err.message : 'Lỗi cập nhật');
@@ -626,6 +743,29 @@ export function AdminPage() {
           </div>
         </div>
 
+        {/* Tổng phí cước (Admin: mọi phòng, Trưởng phòng: phòng mình) */}
+        {authUser && canViewShippingFeeTotal(authUser.role) && stats.shippingFeeByDepartment && (
+          <div className="flex flex-wrap items-center gap-x-8 gap-y-3 rounded-xl border border-sky-200 bg-sky-50/50 p-3.5 shadow-2xs sm:p-4">
+            <div>
+              <div className="text-xs font-medium text-sky-800">
+                Tổng phí cước{isManager ? ` ${authUser.department}` : ''}
+              </div>
+              <div className="mt-1 text-xl font-bold text-sky-900">
+                {formatVnd(stats.shippingFeeByDepartment.reduce((sum, d) => sum + d.total, 0))}
+              </div>
+            </div>
+            {isAdmin &&
+              DEPARTMENTS.filter((d) => !department || d === department).map((d) => (
+                <div key={d}>
+                  <div className="text-xs text-slate-500">{d}</div>
+                  <div className="mt-1 text-sm font-bold text-slate-800">
+                    {formatVnd(stats.shippingFeeByDepartment?.find((f) => f.department === d)?.total ?? 0)}
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+
         {/* Bộ lọc tìm kiếm */}
         <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
           <div className="grid grid-cols-1 gap-2.5 sm:gap-3 md:grid-cols-12">
@@ -765,7 +905,7 @@ export function AdminPage() {
               </button>
               <button
                 type="button"
-                onClick={fetchRequests}
+                onClick={() => fetchRequests()}
                 className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#E86F33] hover:text-[#D4581F]"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -800,12 +940,15 @@ export function AdminPage() {
                   key={item.id}
                   type="button"
                   onClick={() => openDetail(item.id)}
-                  className="block w-full cursor-pointer px-4 py-3.5 text-left transition active:bg-orange-50/60"
+                  className={`block w-full cursor-pointer px-4 py-3.5 text-left transition active:bg-orange-50/60 ${
+                    newOrderIds.has(item.id) ? 'bg-amber-50' : ''
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <span className="font-bold text-[#D4581F]">{item.request_code}</span>
                       <SalesChannelBadge channel={item.sales_channel} className="ml-2" />
+                      {newOrderIds.has(item.id) && <NewOrderBadge />}
                       {(() => {
                         const carrier =
                           item.shipping_carrier || getDefaultCarrierByDepartment(item.department);
@@ -850,6 +993,7 @@ export function AdminPage() {
                       <span className="font-bold text-slate-900">{formatVnd(item.cod_amount)}</span>
                       <span className="text-slate-400">•</span>
                       <span className="text-slate-600">Giao {formatDateVn(item.desired_delivery_date)}</span>
+                      <ShippingFeeText item={item} />
                     </div>
                     <div className="flex items-center gap-2">
                       {(item.attachment_count ?? 0) > 0 && (
@@ -906,11 +1050,14 @@ export function AdminPage() {
                     <tr
                       key={item.id}
                       onClick={() => openDetail(item.id)}
-                      className="cursor-pointer transition hover:bg-orange-50/40"
+                      className={`cursor-pointer transition hover:bg-orange-50/40 ${
+                        newOrderIds.has(item.id) ? 'bg-amber-50' : ''
+                      }`}
                     >
                       <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#D4581F]">
                         <div>{item.request_code}</div>
                         <SalesChannelBadge channel={item.sales_channel} className="mt-1" />
+                        {newOrderIds.has(item.id) && <NewOrderBadge />}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         {carrier && (
@@ -934,7 +1081,8 @@ export function AdminPage() {
                         <div className="text-xs text-slate-500">{item.customer_phone}</div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-900">
-                        {formatVnd(item.cod_amount)}
+                        <div>{formatVnd(item.cod_amount)}</div>
+                        <ShippingFeeText item={item} />
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-slate-700">
                         {formatDateVn(item.desired_delivery_date)}
@@ -1134,15 +1282,7 @@ export function AdminPage() {
                     <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
                       Tên hàng hóa
                     </h3>
-                    <ol className="mt-2 list-decimal space-y-1 rounded-xl border border-orange-100 bg-orange-50/40 py-3 pl-8 pr-4 text-sm text-slate-900">
-                      {detailRequest.items_text
-                        .split(/\r?\n/)
-                        .map((line) => line.trim())
-                        .filter(Boolean)
-                        .map((line, idx) => (
-                          <li key={idx}>{line}</li>
-                        ))}
-                    </ol>
+                    <RequestItems request={detailRequest} />
                   </div>
 
                   {detailRequest.note_text && (
@@ -1191,6 +1331,11 @@ export function AdminPage() {
                                   <FileText className="h-8 w-8 shrink-0 text-slate-500" />
                                 )}
                                 <div className="min-w-0">
+                                  {att.kind === SHIPPING_LABEL_KIND && (
+                                    <span className="inline-flex rounded bg-violet-100 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800">
+                                      Phiếu giao hàng
+                                    </span>
+                                  )}
                                   <div className="truncate text-sm font-medium text-slate-800">
                                     {att.file_name}
                                   </div>
@@ -1282,6 +1427,26 @@ export function AdminPage() {
                           />
                         </div>
                         <div className="sm:col-span-2">
+                          <label
+                            htmlFor="editShippingFee"
+                            className="block text-xs font-medium text-slate-600"
+                          >
+                            Phí cước (VNĐ)
+                          </label>
+                          <input
+                            id="editShippingFee"
+                            type="text"
+                            inputMode="numeric"
+                            value={formatDigitsWithDots(editShippingFee)}
+                            onChange={(e) => {
+                              setEditShippingFee(e.target.value.replace(/\D/g, '').slice(0, 9));
+                              setSaveMessage(null);
+                            }}
+                            placeholder="Để trống nếu chưa biết"
+                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
                           <label className="block text-xs font-medium text-slate-600">
                             Ghi chú nội bộ
                           </label>
@@ -1353,6 +1518,14 @@ export function AdminPage() {
                           </button>
                         )}
                       </div>
+                      {authUser && canViewShippingFee(authUser.role) && (
+                        <p className="mt-2 text-sm text-slate-700">
+                          <strong>Phí cước:</strong>{' '}
+                          {detailRequest.shipping_fee == null
+                            ? 'Chưa nhập'
+                            : formatVnd(detailRequest.shipping_fee)}
+                        </p>
+                      )}
                       {detailRequest.admin_note && (
                         <p className="mt-2 text-sm text-slate-700">
                           <strong>Ghi chú kho:</strong> {detailRequest.admin_note}
