@@ -8,12 +8,10 @@ import {
   FileText,
   FilterX,
   Loader2,
-  LogOut,
   Paperclip,
   Plus,
   RefreshCw,
   Search,
-  Send,
   ShieldCheck,
   Trash2,
   Truck,
@@ -46,6 +44,7 @@ import {
 } from '../../shared/schema';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
 import { RoleManagerModal } from '../components/RoleManagerModal';
+import { SettingsMenu } from '../components/SettingsMenu';
 
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   pending: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -491,7 +490,7 @@ export function AdminPage() {
       {/* Header */}
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-3.5 py-3.5 sm:px-6 sm:py-4">
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
             <div className="flex items-center gap-2">
               <span className="inline-block h-3 w-3 shrink-0 rounded-full bg-[#E86F33]" />
               <h1 className="text-base font-bold leading-snug text-slate-900 sm:text-xl">
@@ -528,31 +527,16 @@ export function AdminPage() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             {isAdmin && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleTestTelegram}
-                  disabled={testingTelegram}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 sm:text-sm"
-                >
-                  {testingTelegram ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4 text-sky-600" />
-                  )}
-                  Test Telegram
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowRoleModal(true)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-semibold text-[#D4581F] transition hover:bg-orange-100 sm:text-sm"
-                >
-                  <ShieldCheck className="h-4 w-4" />
-                  Phân quyền
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => setShowRoleModal(true)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-xs font-semibold text-[#D4581F] transition hover:bg-orange-100 sm:text-sm"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Phân quyền
+              </button>
             )}
             {isManager && (
               <button
@@ -581,15 +565,11 @@ export function AdminPage() {
               <Download className="h-4 w-4" />
               Xuất CSV
             </a>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-red-600 sm:text-sm"
-              title="Đăng xuất"
-            >
-              <LogOut className="h-4 w-4" />
-              <span className="hidden sm:inline">Đăng xuất</span>
-            </button>
+            <SettingsMenu
+              onTestTelegram={isAdmin ? handleTestTelegram : undefined}
+              testingTelegram={testingTelegram}
+              onLogout={handleLogout}
+            />
           </div>
         </div>
       </header>
