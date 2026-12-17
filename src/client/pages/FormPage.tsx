@@ -40,6 +40,14 @@ interface UploadedFileItem extends AttachmentInput {
   previewUrl?: string;
 }
 
+type NoteMode = 'none' | 'text' | 'file';
+
+const NOTE_MODE_OPTIONS: { mode: NoteMode; label: string }[] = [
+  { mode: 'none', label: 'Không có' },
+  { mode: 'text', label: 'Chỉ ghi chú' },
+  { mode: 'file', label: 'Có file đính kèm' },
+];
+
 interface FormState {
   salesChannel: SalesChannel;
   trackingCode: string;
@@ -52,7 +60,7 @@ interface FormState {
   items: ItemRow[];
   codRaw: string;
   desiredDeliveryDate: string;
-  noteMode: '' | 'none' | 'has';
+  noteMode: '' | NoteMode;
   noteText: string;
 }
 
@@ -188,8 +196,10 @@ export function FormPage() {
     );
   }
 
-  function handleNoteModeChange(noteMode: 'none' | 'has') {
+  function handleNoteModeChange(noteMode: NoteMode) {
     setForm((prev) => ({ ...prev, noteMode }));
+    clearFieldErrors('attachments');
+    setUploadError(null);
     clearFieldErrors('noteText');
   }
 
@@ -262,9 +272,7 @@ export function FormPage() {
       try {
         const uploaded = await uploadFileToServer(file, await compressImageIfNeeded(file));
         setAttachments((prev) => [...prev, uploaded]);
-        clearFieldErrors('noteText');
-        // Có file thì phải ghi chú gồm những file gì
-        setForm((prev) => ({ ...prev, noteMode: 'has' }));
+        clearFieldErrors('attachments');
       } catch (err) {
         setUploadError(err instanceof Error ? err.message : 'Lỗi tải tệp lên máy chủ');
       } finally {
@@ -308,7 +316,7 @@ export function FormPage() {
 
     const codAmount = form.codRaw === '' ? Number.NaN : Number(form.codRaw);
     const noteText =
-      form.noteMode === 'none' ? NO_NOTE_TEXT : form.noteMode === 'has' ? form.noteText : '';
+      form.noteMode === 'none' ? NO_NOTE_TEXT : form.noteMode === '' ? '' : form.noteText;
     const payload = {
       salesChannel: form.salesChannel,
       trackingCode: form.trackingCode,
@@ -331,8 +339,11 @@ export function FormPage() {
 
     const parsed = createRequestSchema.safeParse(payload);
     const noteError = getNoteError(noteText, attachments);
-    if (!parsed.success || noteError) {
-      const errors: Record<string, string> = noteError ? { noteText: noteError } : {};
+    const missingFile = form.noteMode === 'file' && attachments.length === 0;
+    if (!parsed.success || noteError || missingFile) {
+      const errors: Record<string, string> = {};
+      if (noteError) errors.noteText = noteError;
+      if (missingFile) errors.attachments = 'Vui lòng đính kèm ít nhất 1 file';
       for (const issue of parsed.error?.issues ?? []) {
         const key = issue.path[0] === 'items' ? issue.path.join('.') : String(issue.path[0] || '');
         if (key && !errors[key]) {
@@ -887,7 +898,7 @@ export function FormPage() {
           {/* 10. GHI CHÚ (hình ảnh, hồ sơ đính kèm) */}
           <div
             className={`rounded-xl border bg-white p-6 shadow-xs ${
-              fieldErrors.noteText ? 'border-red-400' : 'border-[#F2D6C8]'
+              fieldErrors.noteText || fieldErrors.attachments ? 'border-red-400' : 'border-[#F2D6C8]'
             }`}
           >
             <div className="block text-sm font-bold text-slate-900">
@@ -898,34 +909,32 @@ export function FormPage() {
             </p>
 
             <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-800">
-              <label
-                className={`inline-flex items-center gap-2 ${
-                  attachments.length > 0 ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="noteMode"
-                  checked={form.noteMode === 'none'}
-                  disabled={attachments.length > 0}
-                  onChange={() => handleNoteModeChange('none')}
-                  className="h-4 w-4 accent-[#E86F33]"
-                />
-                Không có
-              </label>
-              <label className="inline-flex cursor-pointer items-center gap-2">
-                <input
-                  type="radio"
-                  name="noteMode"
-                  checked={form.noteMode === 'has'}
-                  onChange={() => handleNoteModeChange('has')}
-                  className="h-4 w-4 accent-[#E86F33]"
-                />
-                Có ghi chú
-              </label>
+              {NOTE_MODE_OPTIONS.map(({ mode, label }) => {
+                // Còn file thì phải xóa file trước khi đổi sang lựa chọn khác
+                const locked = mode !== 'file' && (attachments.length > 0 || uploadingCount > 0);
+                return (
+                  <label
+                    key={mode}
+                    className={`inline-flex items-center gap-2 ${
+                      locked ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="noteMode"
+                      value={mode}
+                      checked={form.noteMode === mode}
+                      disabled={locked}
+                      onChange={() => handleNoteModeChange(mode)}
+                      className="h-4 w-4 accent-[#E86F33]"
+                    />
+                    {label}
+                  </label>
+                );
+              })}
             </div>
 
-            {form.noteMode === 'has' && (
+            {(form.noteMode === 'text' || form.noteMode === 'file') && (
               <textarea
                 id="noteText"
                 aria-label="Nội dung ghi chú"
@@ -933,7 +942,7 @@ export function FormPage() {
                 value={form.noteText}
                 onChange={(e) => updateField('noteText', e.target.value)}
                 placeholder={
-                  attachments.length > 0
+                  form.noteMode === 'file'
                     ? 'Ghi rõ các file đính kèm, ví dụ: 2 ảnh mẫu gói quà, 1 hóa đơn VAT'
                     : 'Ghi chú thêm cho bộ phận đóng gói...'
                 }
@@ -944,75 +953,80 @@ export function FormPage() {
               <p className="mt-2 text-xs text-red-600">{fieldErrors.noteText}</p>
             )}
 
-            <div className="mt-4">
-              <p className="mb-2 text-xs text-slate-500">
-                Tải lên tối đa {MAX_ATTACHMENTS} tệp (ảnh, PDF, Word, Excel). Tối đa 25 MB / tệp.
-              </p>
+            {form.noteMode === 'file' && (
+              <div className="mt-4">
+                <p className="mb-2 text-xs text-slate-500">
+                  Tải lên tối đa {MAX_ATTACHMENTS} tệp (ảnh, PDF, Word, Excel). Tối đa 25 MB / tệp.
+                </p>
 
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv"
-                onChange={(e) => handleFilesSelected(e.target.files)}
-                className="hidden"
-              />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv"
+                  onChange={(e) => handleFilesSelected(e.target.files)}
+                  className="hidden"
+                />
 
-              <button
-                type="button"
-                disabled={attachments.length >= MAX_ATTACHMENTS || uploadingCount > 0}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-[#1A73E8] shadow-2xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {uploadingCount > 0 ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <UploadCloud className="h-4 w-4" />
+                <button
+                  type="button"
+                  disabled={attachments.length >= MAX_ATTACHMENTS || uploadingCount > 0}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-[#1A73E8] shadow-2xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {uploadingCount > 0 ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <UploadCloud className="h-4 w-4" />
+                  )}
+                  {uploadingCount > 0 ? 'Đang tải tệp lên...' : 'Thêm tệp đính kèm'}
+                </button>
+
+                {fieldErrors.attachments && (
+                  <p className="mt-2 text-xs text-red-600">{fieldErrors.attachments}</p>
                 )}
-                {uploadingCount > 0 ? 'Đang tải tệp lên...' : 'Thêm tệp đính kèm'}
-              </button>
+                {uploadError && <p className="mt-2 text-xs text-red-600">{uploadError}</p>}
 
-              {uploadError && <p className="mt-2 text-xs text-red-600">{uploadError}</p>}
-
-              {attachments.length > 0 && (
-                <ul className="mt-3 space-y-2">
-                  {attachments.map((att) => (
-                    <li
-                      key={att.r2Key}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        {att.previewUrl ? (
-                          <img
-                            src={att.previewUrl}
-                            alt={att.fileName}
-                            className="h-10 w-10 shrink-0 rounded-md object-cover border border-slate-200"
-                          />
-                        ) : att.contentType.startsWith('image/') ? (
-                          <ImageIcon className="h-6 w-6 shrink-0 text-[#E86F33]" />
-                        ) : (
-                          <FileText className="h-6 w-6 shrink-0 text-slate-500" />
-                        )}
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-slate-800">
-                            {att.fileName}
-                          </p>
-                          <p className="text-xs text-slate-500">{formatFileSize(att.fileSize)}</p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removeAttachment(att.r2Key)}
-                        className="cursor-pointer rounded-md p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
-                        title="Xóa tệp này"
+                {attachments.length > 0 && (
+                  <ul className="mt-3 space-y-2">
+                    {attachments.map((att) => (
+                      <li
+                        key={att.r2Key}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
                       >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+                        <div className="flex min-w-0 items-center gap-3">
+                          {att.previewUrl ? (
+                            <img
+                              src={att.previewUrl}
+                              alt={att.fileName}
+                              className="h-10 w-10 shrink-0 rounded-md object-cover border border-slate-200"
+                            />
+                          ) : att.contentType.startsWith('image/') ? (
+                            <ImageIcon className="h-6 w-6 shrink-0 text-[#E86F33]" />
+                          ) : (
+                            <FileText className="h-6 w-6 shrink-0 text-slate-500" />
+                          )}
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-slate-800">
+                              {att.fileName}
+                            </p>
+                            <p className="text-xs text-slate-500">{formatFileSize(att.fileSize)}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(att.r2Key)}
+                          className="cursor-pointer rounded-md p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
+                          title="Xóa tệp này"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
 
           {submitError && (

@@ -260,16 +260,23 @@ export function isMissingTrackingCode(existing: ShippingState, next: ShippingSta
   return !alreadyMissing;
 }
 
-/** Đơn đã giao qua J&T/ViettelPost... mà kho chưa nhập cước (đơn sàn & giao trực tiếp không nhắc). */
-export function isShippingFeeMissing(
-  record: Pick<PackingRequestRecord, 'status' | 'shipping_carrier' | 'sales_channel' | 'shipping_fee'>
-): boolean {
+export const SHIPPING_FEE_REQUIRED_MESSAGE =
+  'Vui lòng nhập Phí cước trước khi chuyển sang "Đã giao hàng" (không tốn phí thì điền 0)';
+
+type ShippingFeeState = Pick<PackingRequestRecord, 'status' | 'sales_channel' | 'shipping_fee'>;
+
+/** Đơn thường đã giao mà kho chưa nhập cước (0 là hợp lệ); đơn sàn luôn tính cước 0đ. */
+export function isShippingFeeMissing(record: ShippingFeeState): boolean {
   return (
     record.status === 'shipped' &&
     record.shipping_fee == null &&
-    !isMarketplaceChannel(record.sales_channel) &&
-    record.shipping_carrier !== DIRECT_DELIVERY_CARRIER
+    !isMarketplaceChannel(record.sales_channel)
   );
+}
+
+/** Chặn lưu khi thiếu cước; đơn đã giao từ trước mà chưa có cước vẫn được sửa các trường khác. */
+export function isShippingFeeBlocked(existing: ShippingFeeState, next: ShippingFeeState): boolean {
+  return isShippingFeeMissing(next) && !isShippingFeeMissing(existing);
 }
 
 export function getDefaultCarrierByDepartment(department: string): string {

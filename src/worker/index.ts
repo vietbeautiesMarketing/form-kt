@@ -15,11 +15,14 @@ import {
   getNoteError,
   getTotalQuantity,
   isAllowedMimeType,
+  isMarketplaceChannel,
   isMissingTrackingCode,
+  isShippingFeeBlocked,
   MAX_FILE_SIZE_BYTES,
   parseStoredItems,
   REQUEST_STATUSES,
   SALES_CHANNELS,
+  SHIPPING_FEE_REQUIRED_MESSAGE,
   SHIPPING_LABEL_KIND,
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
@@ -71,8 +74,16 @@ function canAccessRequest(
   return req.created_by_email.trim().toLowerCase() === user.email.toLowerCase();
 }
 
-function hideShippingFee(user: AuthUser, record: PackingRequestRecord): PackingRequestRecord {
-  if (canViewShippingFee(user.role)) return record;
+/** Đơn sàn luôn tính cước 0đ. */
+function getShippingFee(record: PackingRequestRecord): number | null {
+  return isMarketplaceChannel(record.sales_channel) ? 0 : record.shipping_fee ?? null;
+}
+
+/** Bản ghi trả về client: bỏ phí cước nếu tài khoản không được xem. */
+function toVisibleRecord(user: AuthUser, record: PackingRequestRecord): PackingRequestRecord {
+  if (canViewShippingFee(user.role)) {
+    return { ...record, shipping_fee: getShippingFee(record) };
+  }
   const { shipping_fee: _hidden, ...rest } = record;
   return rest;
 }
@@ -545,13 +556,13 @@ app.get('/api/admin/requests', async (c) => {
   let shippingFeeByDepartment: { department: string; total: number }[] | undefined;
   if (canViewShippingFeeTotal(user.role)) {
     const feeRows = await c.env.DB.prepare(
-      `SELECT department, COALESCE(SUM(shipping_fee), 0) AS total
+      `SELECT department, COALESCE(SUM(CASE WHEN sales_channel = ? THEN shipping_fee END), 0) AS total
        FROM packing_requests
        ${whereSql}
        GROUP BY department
        ORDER BY department`
     )
-      .bind(...bindings)
+      .bind(DEFAULT_SALES_CHANNEL, ...bindings)
       .all<{ department: string; total: number }>();
     shippingFeeByDepartment = feeRows.results ?? [];
   }
@@ -570,7 +581,7 @@ app.get('/api/admin/requests', async (c) => {
 
   return c.json({
     version,
-    items: (listResult.results ?? []).map((r) => hideShippingFee(user, r)),
+    items: (listResult.results ?? []).map((r) => toVisibleRecord(user, r)),
     total: statsRow?.totalCount ?? 0,
     page,
     pageSize,
@@ -608,7 +619,7 @@ app.get('/api/admin/requests/:id', async (c) => {
     .all<AttachmentRecord>();
 
   return c.json({
-    request: hideShippingFee(user, request),
+    request: toVisibleRecord(user, request),
     attachments: attachmentsResult.results ?? [],
   });
 });
@@ -649,7 +660,9 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
       ? parsed.data.trackingCode
       : existing.tracking_code ?? '';
   const nextShippingFee =
-    parsed.data.shippingFee !== undefined ? parsed.data.shippingFee : existing.shipping_fee ?? null;
+    parsed.data.shippingFee !== undefined && !isMarketplaceChannel(existing.sales_channel)
+      ? parsed.data.shippingFee
+      : existing.shipping_fee ?? null;
   const nextAdminNote =
     parsed.data.adminNote !== undefined ? parsed.data.adminNote : existing.admin_note;
 
@@ -663,6 +676,16 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
     return c.json({ error: TRACKING_CODE_REQUIRED_MESSAGE }, 400);
   }
 
+  if (
+    isShippingFeeBlocked(existing, {
+      status: nextStatus,
+      sales_channel: existing.sales_channel,
+      shipping_fee: nextShippingFee,
+    })
+  ) {
+    return c.json({ error: SHIPPING_FEE_REQUIRED_MESSAGE }, 400);
+  }
+
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
@@ -671,15 +694,17 @@ app.patch('/api/admin/requests/:id', requireCanUpdateOrders, async (c) => {
     .bind(nextStatus, nextShippingCarrier, nextTrackingCode, nextShippingFee, nextAdminNote, now, id)
     .run();
 
-  return c.json({
-    ...existing,
-    status: nextStatus,
-    shipping_carrier: nextShippingCarrier,
-    tracking_code: nextTrackingCode,
-    shipping_fee: nextShippingFee,
-    admin_note: nextAdminNote,
-    updated_at: now,
-  });
+  return c.json(
+    toVisibleRecord(c.get('user'), {
+      ...existing,
+      status: nextStatus,
+      shipping_carrier: nextShippingCarrier,
+      tracking_code: nextTrackingCode,
+      shipping_fee: nextShippingFee,
+      admin_note: nextAdminNote,
+      updated_at: now,
+    })
+  );
 });
 
 app.get('/api/admin/files/:id', async (c) => {
@@ -789,7 +814,7 @@ app.get('/api/admin/export.csv', async (c) => {
       r.sales_channel,
       r.shipping_carrier || getDefaultCarrierByDepartment(r.department),
       r.tracking_code ?? '',
-      ...(showFee ? [r.shipping_fee ?? ''] : []),
+      ...(showFee ? [getShippingFee(r) ?? ''] : []),
       r.department,
       r.requester_name,
       r.customer_name,

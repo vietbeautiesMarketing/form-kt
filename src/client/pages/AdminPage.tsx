@@ -31,6 +31,7 @@ import {
   getTotalQuantity,
   isMarketplaceChannel,
   isMissingTrackingCode,
+  isShippingFeeBlocked,
   isShippingFeeMissing,
   isTrackingCodeRequired,
   parseStoredItems,
@@ -38,6 +39,7 @@ import {
   ROLE_LABELS,
   SALES_CHANNELS,
   SHIPPING_CARRIERS,
+  SHIPPING_FEE_REQUIRED_MESSAGE,
   SHIPPING_LABEL_KIND,
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
@@ -204,6 +206,7 @@ export function AdminPage() {
   const [editShippingCarrier, setEditShippingCarrier] = useState('');
   const [editTrackingCode, setEditTrackingCode] = useState('');
   const [editShippingFee, setEditShippingFee] = useState('');
+  const [shippingFeeError, setShippingFeeError] = useState(false);
   const [editAdminNote, setEditAdminNote] = useState('');
   const [copiedTracking, setCopiedTracking] = useState(false);
   const [savingDetail, setSavingDetail] = useState(false);
@@ -365,6 +368,7 @@ export function AdminPage() {
         setEditAdminNote(data.request.admin_note || '');
         setCopiedTracking(false);
         setTrackingCodeError(false);
+        setShippingFeeError(false);
       } catch (err) {
         setSaveMessage(err instanceof Error ? err.message : 'Lỗi tải chi tiết phiếu');
       } finally {
@@ -393,19 +397,31 @@ export function AdminPage() {
 
   async function handleSaveDetail() {
     if (!detailRequest) return;
-    if (
-      isMissingTrackingCode(detailRequest, {
-        status: editStatus,
-        shipping_carrier: editShippingCarrier,
-        tracking_code: editTrackingCode,
-      })
-    ) {
-      setTrackingCodeError(true);
+    const shippingFee = editShippingFee === '' ? null : Number(editShippingFee);
+    const missingTrackingCode = isMissingTrackingCode(detailRequest, {
+      status: editStatus,
+      shipping_carrier: editShippingCarrier,
+      tracking_code: editTrackingCode,
+    });
+    const missingShippingFee = isShippingFeeBlocked(detailRequest, {
+      status: editStatus,
+      sales_channel: detailRequest.sales_channel,
+      shipping_fee: shippingFee,
+    });
+    setTrackingCodeError(missingTrackingCode);
+    setShippingFeeError(missingShippingFee);
+    if (missingTrackingCode || missingShippingFee) {
       setSaveFailed(true);
-      setSaveMessage(TRACKING_CODE_REQUIRED_MESSAGE);
+      setSaveMessage(
+        [
+          missingTrackingCode && TRACKING_CODE_REQUIRED_MESSAGE,
+          missingShippingFee && SHIPPING_FEE_REQUIRED_MESSAGE,
+        ]
+          .filter(Boolean)
+          .join('. ')
+      );
       return;
     }
-    setTrackingCodeError(false);
     setSavingDetail(true);
     setSaveFailed(false);
     setSaveMessage(null);
@@ -417,7 +433,7 @@ export function AdminPage() {
           status: editStatus,
           shippingCarrier: editShippingCarrier,
           trackingCode: editTrackingCode,
-          shippingFee: editShippingFee === '' ? null : Number(editShippingFee),
+          shippingFee,
           adminNote: editAdminNote,
         }),
       });
@@ -1371,6 +1387,7 @@ export function AdminPage() {
                             onChange={(e) => {
                               setEditStatus(e.target.value as RequestStatus);
                               setTrackingCodeError(false);
+                              setShippingFeeError(false);
                               setSaveMessage(null);
                             }}
                             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
@@ -1432,6 +1449,10 @@ export function AdminPage() {
                             className="block text-xs font-medium text-slate-600"
                           >
                             Phí cước (VNĐ)
+                            {editStatus === 'shipped' &&
+                              !isMarketplaceChannel(detailRequest.sales_channel) && (
+                                <span className="text-red-600"> *</span>
+                              )}
                           </label>
                           <input
                             id="editShippingFee"
@@ -1440,11 +1461,21 @@ export function AdminPage() {
                             value={formatDigitsWithDots(editShippingFee)}
                             onChange={(e) => {
                               setEditShippingFee(e.target.value.replace(/\D/g, '').slice(0, 9));
+                              setShippingFeeError(false);
                               setSaveMessage(null);
                             }}
-                            placeholder="Để trống nếu chưa biết"
-                            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#E86F33] focus:outline-none"
+                            disabled={isMarketplaceChannel(detailRequest.sales_channel)}
+                            aria-invalid={shippingFeeError}
+                            placeholder="Không tốn phí thì điền 0"
+                            className={`mt-1 w-full rounded-lg border bg-white px-3 py-2 text-sm focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 ${
+                              shippingFeeError
+                                ? 'border-red-500 focus:border-red-500'
+                                : 'border-slate-300 focus:border-[#E86F33]'
+                            }`}
                           />
+                          {isMarketplaceChannel(detailRequest.sales_channel) && (
+                            <p className="mt-1 text-xs text-slate-500">Đơn sàn mặc định cước 0đ.</p>
+                          )}
                         </div>
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-medium text-slate-600">
