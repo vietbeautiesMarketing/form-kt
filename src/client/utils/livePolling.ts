@@ -2,9 +2,9 @@ import { useEffect, useRef } from 'react';
 
 const POLL_INTERVAL_MS = 5000;
 const START_HOUR_VN = 8;
-const END_HOUR_VN = 22;
+const END_HOUR_VN = 20;
 
-/** Chỉ tự cập nhật từ 8h đến 22h giờ Việt Nam (UTC+7, không đổi giờ mùa) để tiết kiệm request. */
+/** Chỉ tự cập nhật từ 8h đến 20h giờ Việt Nam (UTC+7, không đổi giờ mùa) để tiết kiệm request. */
 export function isLiveUpdateHour(now: Date = new Date()): boolean {
   const hour = (now.getUTCHours() + 7) % 24;
   return hour >= START_HOUR_VN && hour < END_HOUR_VN;
