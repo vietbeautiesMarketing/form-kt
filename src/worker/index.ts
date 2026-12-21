@@ -88,14 +88,6 @@ function toVisibleRecord(user: AuthUser, record: PackingRequestRecord): PackingR
   return rest;
 }
 
-/** Mốc thay đổi gần nhất; mọi lần tạo/cập nhật đơn đều ghi updated_at (có index). */
-async function getRequestsVersion(db: D1Database): Promise<string> {
-  const row = await db
-    .prepare('SELECT MAX(updated_at) AS version FROM packing_requests')
-    .first<{ version: string | null }>();
-  return row?.version ?? '';
-}
-
 function buildFilterWhereClause(params: {
   q?: string;
   department?: string;
@@ -481,11 +473,6 @@ app.get('/api/admin/me', (c) => {
   return c.json({ user, email: user.email });
 });
 
-// Dashboard hỏi mỗi 5 giây; chỉ tải lại danh sách khi mốc này đổi
-app.get('/api/admin/requests-version', async (c) => {
-  return c.json({ version: await getRequestsVersion(c.env.DB) });
-});
-
 app.get('/api/admin/requests', async (c) => {
   const user = c.get('user');
   const q = c.req.query('q');
@@ -505,12 +492,8 @@ app.get('/api/admin/requests', async (c) => {
     c.req.query('createdByEmail')
   );
 
-  // Lấy mốc trước khi đọc danh sách để không bỏ sót đơn tạo giữa chừng
-  const version = await getRequestsVersion(c.env.DB);
-
   if (scope.emptyResult) {
     return c.json({
-      version,
       items: [],
       total: 0,
       page,
@@ -580,7 +563,6 @@ app.get('/api/admin/requests', async (c) => {
     .all<PackingRequestRecord>();
 
   return c.json({
-    version,
     items: (listResult.results ?? []).map((r) => toVisibleRecord(user, r)),
     total: statsRow?.totalCount ?? 0,
     page,

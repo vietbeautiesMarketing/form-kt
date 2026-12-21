@@ -53,10 +53,7 @@ import {
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
 import { RoleManagerModal } from '../components/RoleManagerModal';
 import { SettingsMenu } from '../components/SettingsMenu';
-import { useLivePolling } from '../utils/livePolling';
 import { formatDigitsWithDots } from '../utils/number';
-
-const NEW_ORDER_HIGHLIGHT_MS = 20_000;
 
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   pending: 'bg-amber-100 text-amber-800 border-amber-200',
@@ -76,14 +73,6 @@ function SalesChannelBadge({ channel, className = '' }: { channel: string; class
       } ${className}`}
     >
       {channel}
-    </span>
-  );
-}
-
-function NewOrderBadge() {
-  return (
-    <span className="ml-2 inline-flex rounded bg-[#E86F33] px-1.5 py-0.5 text-[11px] font-semibold text-white">
-      Mới
     </span>
   );
 }
@@ -192,8 +181,6 @@ export function AdminPage() {
     totalCod: 0,
   });
   const [loading, setLoading] = useState(true);
-  const [newOrderIds, setNewOrderIds] = useState<ReadonlySet<string>>(new Set());
-  const listVersionRef = useRef('');
   const fetchSeqRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
@@ -266,7 +253,7 @@ export function AdminPage() {
     return params;
   }, [debouncedQ, department, status, salesChannel, createdByEmailFilter, dateFrom, dateTo, dateField]);
 
-  /** silent: cập nhật ngầm, không hiện vòng xoay và đánh dấu các đơn vừa có thêm. */
+  /** silent: tải lại ngầm, không hiện vòng xoay (vd. sau khi kho lưu cập nhật). */
   const fetchRequests = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
     if (authState !== 'authenticated') return;
     const seq = ++fetchSeqRef.current;
@@ -284,7 +271,6 @@ export function AdminPage() {
         return;
       }
       const data = (await res.json()) as {
-        version?: string;
         items?: PackingRequestRecord[];
         total?: number;
         stats?: RequestStats;
@@ -294,14 +280,6 @@ export function AdminPage() {
         throw new Error(data.error || 'Không thể tải danh sách yêu cầu');
       }
       if (isStale()) return;
-      const previousVersion = listVersionRef.current;
-      if (silent && previousVersion) {
-        const added = (data.items ?? []).filter((i) => i.created_at > previousVersion);
-        if (added.length > 0) {
-          setNewOrderIds((prev) => new Set([...prev, ...added.map((i) => i.id)]));
-        }
-      }
-      listVersionRef.current = data.version ?? '';
       setItems(data.items ?? []);
       setTotal(data.total ?? 0);
       if (data.stats) setStats(data.stats);
@@ -311,23 +289,6 @@ export function AdminPage() {
       if (!isStale()) setLoading(false);
     }
   }, [authState, buildFilterQuery, page, pageSize]);
-
-  useLivePolling(authState === 'authenticated', async () => {
-    const res = await fetch('/api/admin/requests-version');
-    if (res.status === 401) {
-      setAuthState('unauthenticated');
-      return;
-    }
-    if (!res.ok) return;
-    const { version } = (await res.json()) as { version: string };
-    if (version !== listVersionRef.current) await fetchRequests({ silent: true });
-  });
-
-  useEffect(() => {
-    if (newOrderIds.size === 0) return;
-    const timer = setTimeout(() => setNewOrderIds(new Set()), NEW_ORDER_HIGHLIGHT_MS);
-    return () => clearTimeout(timer);
-  }, [newOrderIds]);
 
   useEffect(() => {
     if (authState === 'authenticated') {
@@ -956,15 +917,12 @@ export function AdminPage() {
                   key={item.id}
                   type="button"
                   onClick={() => openDetail(item.id)}
-                  className={`block w-full cursor-pointer px-4 py-3.5 text-left transition active:bg-orange-50/60 ${
-                    newOrderIds.has(item.id) ? 'bg-amber-50' : ''
-                  }`}
+                  className="block w-full cursor-pointer px-4 py-3.5 text-left transition active:bg-orange-50/60"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <span className="font-bold text-[#D4581F]">{item.request_code}</span>
                       <SalesChannelBadge channel={item.sales_channel} className="ml-2" />
-                      {newOrderIds.has(item.id) && <NewOrderBadge />}
                       {(() => {
                         const carrier =
                           item.shipping_carrier || getDefaultCarrierByDepartment(item.department);
@@ -1066,14 +1024,11 @@ export function AdminPage() {
                     <tr
                       key={item.id}
                       onClick={() => openDetail(item.id)}
-                      className={`cursor-pointer transition hover:bg-orange-50/40 ${
-                        newOrderIds.has(item.id) ? 'bg-amber-50' : ''
-                      }`}
+                      className="cursor-pointer transition hover:bg-orange-50/40"
                     >
                       <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#D4581F]">
                         <div>{item.request_code}</div>
                         <SalesChannelBadge channel={item.sales_channel} className="mt-1" />
-                        {newOrderIds.has(item.id) && <NewOrderBadge />}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         {carrier && (
