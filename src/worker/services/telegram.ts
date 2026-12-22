@@ -10,7 +10,7 @@ import {
   type TelegramChatOption,
 } from '../../shared/schema';
 import type { Env } from '../types';
-import { getActiveBot } from './telegramBot';
+import { getActiveBotToken } from './telegramBot';
 
 export interface TelegramSendResult {
   ok: boolean;
@@ -119,7 +119,7 @@ async function broadcastTelegram(
   basePayload: Record<string, unknown>,
   targets: TelegramTarget[]
 ): Promise<BroadcastResult> {
-  const { token } = await getActiveBot(env);
+  const token = await getActiveBotToken(env);
   if (!token) {
     return { ok: false, results: [], error: 'Chưa cấu hình TELEGRAM_BOT_TOKEN' };
   }
@@ -358,7 +358,7 @@ export async function sendNewRequestTelegram(
   }
 
   // Gửi kèm toàn bộ tệp đính kèm (ảnh + tài liệu PDF/Word/Excel...) trực tiếp từ R2
-  const { token } = await getActiveBot(env);
+  const token = await getActiveBotToken(env);
   if (token && attachments.length > 0 && out.results.some((r) => r.ok)) {
     const photoInputs: AttachmentInput[] = [];
     const docInputs: AttachmentInput[] = [];
@@ -427,7 +427,7 @@ interface TelegramUpdate {
  * Không gửi offset nên chỉ đọc, không xóa cập nhật nào.
  */
 export async function discoverTelegramChats(env: Env): Promise<TelegramChatOption[]> {
-  const { token } = await getActiveBot(env);
+  const token = await getActiveBotToken(env);
   if (!token) throw new Error('Chưa cấu hình TELEGRAM_BOT_TOKEN');
 
   const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates?limit=100`);

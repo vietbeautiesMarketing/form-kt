@@ -39,17 +39,17 @@ async function decryptToken(env: Env, value: string): Promise<string> {
   return new TextDecoder().decode(decrypted);
 }
 
-/** Bot Admin cài trên web; chưa cài hoặc đọc lỗi thì dùng bot mặc định trong cấu hình Worker. */
-export async function getActiveBot(env: Env): Promise<{ token: string; isCustom: boolean }> {
+/** Bot Admin cài trên web; chưa cài hoặc đọc lỗi thì dùng token trong cấu hình Worker. */
+export async function getActiveBotToken(env: Env): Promise<string> {
   try {
     const row = await env.DB.prepare('SELECT value FROM app_settings WHERE key = ?')
       .bind(TOKEN_SETTING_KEY)
       .first<{ value: string }>();
-    if (row) return { token: await decryptToken(env, row.value), isCustom: true };
+    if (row) return await decryptToken(env, row.value);
   } catch (err) {
-    console.error('Không đọc được bot Telegram đã cài, dùng bot mặc định:', err);
+    console.error('Không đọc được bot Telegram đã cài, dùng token trong cấu hình Worker:', err);
   }
-  return { token: normalizeBotToken(env.TELEGRAM_BOT_TOKEN), isCustom: false };
+  return normalizeBotToken(env.TELEGRAM_BOT_TOKEN);
 }
 
 /** Hỏi Telegram xem token còn dùng được không và là bot nào. */
@@ -72,12 +72,12 @@ async function fetchBotIdentity(token: string): Promise<{ name: string; username
 }
 
 export async function getBotInfo(env: Env): Promise<TelegramBotInfo> {
-  const { token, isCustom } = await getActiveBot(env);
-  if (!token) return { isCustom, error: 'Chưa cấu hình TELEGRAM_BOT_TOKEN' };
+  const token = await getActiveBotToken(env);
+  if (!token) return { error: 'Chưa cấu hình TELEGRAM_BOT_TOKEN' };
   try {
-    return { isCustom, ...(await fetchBotIdentity(token)) };
+    return await fetchBotIdentity(token);
   } catch (err) {
-    return { isCustom, error: err instanceof Error ? err.message : 'Lỗi kết nối Telegram' };
+    return { error: err instanceof Error ? err.message : 'Lỗi kết nối Telegram' };
   }
 }
 
@@ -95,9 +95,5 @@ export async function saveCustomBot(
   )
     .bind(TOKEN_SETTING_KEY, await encryptToken(env, token), updatedBy, new Date().toISOString())
     .run();
-  return { isCustom: true, ...identity };
-}
-
-export async function removeCustomBot(env: Env): Promise<void> {
-  await env.DB.prepare('DELETE FROM app_settings WHERE key = ?').bind(TOKEN_SETTING_KEY).run();
+  return identity;
 }

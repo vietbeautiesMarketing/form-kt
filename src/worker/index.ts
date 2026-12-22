@@ -52,7 +52,7 @@ import {
   verifyGoogleIdToken,
 } from './middleware/auth';
 import { discoverTelegramChats, sendNewRequestTelegram, sendTestTelegram } from './services/telegram';
-import { getBotInfo, removeCustomBot, saveCustomBot } from './services/telegramBot';
+import { getBotInfo, saveCustomBot } from './services/telegramBot';
 import type { AppVariables, Env } from './types';
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
@@ -1106,11 +1106,6 @@ app.put('/api/admin/telegram-bot', requireAdminRole, async (c) => {
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : 'Không lưu được bot' }, 400);
   }
-});
-
-app.delete('/api/admin/telegram-bot', requireAdminRole, async (c) => {
-  await removeCustomBot(c.env);
-  return c.json(await getBotInfo(c.env));
 });
 
 app.get('/api/admin/telegram-groups', requireAdminRole, async (c) => {

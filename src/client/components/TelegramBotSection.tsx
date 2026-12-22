@@ -23,12 +23,12 @@ export function TelegramBotSection({ onBotChanged }: { onBotChanged: () => void 
       .catch((err) => setNotice(toErrorNotice(err)));
   }, []);
 
-  async function changeBot(request: () => Promise<TelegramBotInfo>) {
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
     setBusy(true);
     setNotice(null);
     try {
-      const next = await request();
-      setBot(next);
+      setBot(await sendJson<TelegramBotInfo>(API_URL, 'PUT', { token }));
       setEditing(false);
       setToken('');
       setNotice({
@@ -43,11 +43,6 @@ export function TelegramBotSection({ onBotChanged }: { onBotChanged: () => void 
     }
   }
 
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    changeBot(() => sendJson(API_URL, 'PUT', { token }));
-  }
-
   return (
     <div className="rounded-xl border border-slate-200 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -59,38 +54,22 @@ export function TelegramBotSection({ onBotChanged }: { onBotChanged: () => void 
           {bot ? (
             <p className={`mt-0.5 text-sm ${bot.error ? 'text-red-600' : 'text-slate-700'}`}>
               {bot.error ?? `${bot.name} (@${bot.username})`}
-              <span className="text-slate-500">
-                {bot.isCustom ? ' · bot cài trên web' : ' · bot mặc định'}
-              </span>
             </p>
           ) : (
             !notice && <p className="mt-0.5 text-sm text-slate-500">Đang kiểm tra...</p>
           )}
         </div>
         {!editing && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(true);
-                setNotice(null);
-              }}
-              disabled={busy}
-              className={SECONDARY_BUTTON}
-            >
-              Đổi bot
-            </button>
-            {bot?.isCustom && (
-              <button
-                type="button"
-                onClick={() => changeBot(() => requestJson(API_URL, { method: 'DELETE' }))}
-                disabled={busy}
-                className={SECONDARY_BUTTON}
-              >
-                Dùng lại bot mặc định
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(true);
+              setNotice(null);
+            }}
+            className={SECONDARY_BUTTON}
+          >
+            Đổi bot
+          </button>
         )}
       </div>
 

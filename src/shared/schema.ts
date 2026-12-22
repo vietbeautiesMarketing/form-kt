@@ -359,8 +359,6 @@ export const telegramBotSchema = z.object({
 });
 
 export interface TelegramBotInfo {
-  /** true: bot Admin cài trên web; false: bot mặc định trong cấu hình Worker */
-  isCustom: boolean;
   name?: string;
   username?: string;
   error?: string;
