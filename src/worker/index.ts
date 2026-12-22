@@ -17,9 +17,12 @@ import {
   isAllowedMimeType,
   isMarketplaceChannel,
   isMissingTrackingCode,
+  isPdfLabelRequired,
   isShippingFeeBlocked,
   MAX_FILE_SIZE_BYTES,
   parseStoredItems,
+  PDF_LABEL_REQUIRED_MESSAGE,
+  PDF_MIME_TYPE,
   REQUEST_STATUSES,
   SALES_CHANNELS,
   SHIPPING_FEE_REQUIRED_MESSAGE,
@@ -27,6 +30,7 @@ import {
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
   updateRequestSchema,
+  telegramGroupSchema,
   upsertUserRoleSchema,
   type AttachmentRecord,
   type AuthUser,
@@ -46,7 +50,7 @@ import {
   resolveUserRole,
   verifyGoogleIdToken,
 } from './middleware/auth';
-import { sendNewRequestTelegram, sendTestTelegram } from './services/telegram';
+import { discoverTelegramChats, sendNewRequestTelegram, sendTestTelegram } from './services/telegram';
 import type { AppVariables, Env } from './types';
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
@@ -55,6 +59,12 @@ function sanitizeFileName(name: string): string {
   const base = name.split(/[/\\]/).pop() || 'file';
   const cleaned = base.replace(/[^\w.\-()\s\u00C0-\u024F\u1E00-\u1EFF]/g, '_').trim();
   return cleaned.slice(0, 120) || 'file';
+}
+
+/** Chặn hình đổi đuôi thành .pdf: chữ ký "%PDF-" phải nằm trong 1024 byte đầu. */
+function hasPdfSignature(buffer: ArrayBuffer): boolean {
+  const head = buffer.slice(0, 1024);
+  return new TextDecoder('latin1').decode(head).includes('%PDF-');
 }
 
 function escapeCsvCell(value: string | number | null | undefined): string {
@@ -312,6 +322,9 @@ app.post('/api/uploads', requireAuth, async (c) => {
   if (fileSize === 0) {
     return c.json({ error: 'File rỗng' }, 400);
   }
+  if (rawContentType === PDF_MIME_TYPE && !hasPdfSignature(buffer)) {
+    return c.json({ error: `Tệp "${fileName}" không phải file PDF hợp lệ` }, 400);
+  }
   if (fileSize > MAX_FILE_SIZE_BYTES) {
     return c.json({ error: 'Dung lượng file vượt quá giới hạn 25 MB' }, 413);
   }
@@ -383,6 +396,14 @@ app.post('/api/requests', requireAuth, async (c) => {
         { error: `File đính kèm "${att.fileName}" không tồn tại hoặc đã hết hạn, vui lòng tải lại.` },
         400
       );
+    }
+    // Lấy loại file đã lưu trên R2, không dựa vào khai báo của trình duyệt
+    if (
+      att.kind === SHIPPING_LABEL_KIND &&
+      isPdfLabelRequired(data.salesChannel) &&
+      obj.httpMetadata?.contentType !== PDF_MIME_TYPE
+    ) {
+      return c.json({ error: PDF_LABEL_REQUIRED_MESSAGE }, 400);
     }
   }
 
@@ -1069,8 +1090,54 @@ app.delete('/api/admin/users/:email', requireAdminRole, async (c) => {
   return c.json({ ok: true });
 });
 
+app.get('/api/admin/telegram-groups', requireAdminRole, async (c) => {
+  const rows = await c.env.DB.prepare('SELECT department, chat_id FROM telegram_groups').all<{
+    department: string;
+    chat_id: string;
+  }>();
+  return c.json({
+    groups: Object.fromEntries((rows.results ?? []).map((r) => [r.department, r.chat_id])),
+  });
+});
+
+app.put('/api/admin/telegram-groups', requireAdminRole, async (c) => {
+  const parsed = telegramGroupSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Dữ liệu không hợp lệ' }, 400);
+  }
+  const { department, chatId } = parsed.data;
+  if (chatId) {
+    await c.env.DB.prepare(
+      `INSERT INTO telegram_groups (department, chat_id, updated_by, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(department) DO UPDATE SET
+         chat_id = excluded.chat_id, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    )
+      .bind(department, chatId, c.get('user').email, new Date().toISOString())
+      .run();
+  } else {
+    await c.env.DB.prepare('DELETE FROM telegram_groups WHERE department = ?')
+      .bind(department)
+      .run();
+  }
+  return c.json({ department, chatId });
+});
+
+app.get('/api/admin/telegram-groups/discover', requireAdminRole, async (c) => {
+  try {
+    return c.json({ chats: await discoverTelegramChats(c.env) });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'không rõ lý do';
+    return c.json({ error: `Không tìm được nhóm từ Telegram (${reason})` }, 502);
+  }
+});
+
 app.post('/api/admin/test-telegram', requireAdminRole, async (c) => {
-  const res = await sendTestTelegram(c.env, c.get('user').email);
+  const body = (await c.req.json().catch(() => ({}))) as { department?: unknown };
+  const department = DEPARTMENTS.find((d) => d === body.department);
+  if (body.department !== undefined && !department) {
+    return c.json({ ok: false, error: 'Phòng ban không hợp lệ' }, 400);
+  }
+  const res = await sendTestTelegram(c.env, c.get('user').email, department);
   if (!res.ok) {
     return c.json(
       { ok: false, error: res.error || 'Gửi Telegram thất bại', results: res.results },

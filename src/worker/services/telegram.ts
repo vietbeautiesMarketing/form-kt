@@ -7,6 +7,7 @@ import {
   isMarketplaceChannel,
   type AttachmentInput,
   type CreateRequestInput,
+  type TelegramChatOption,
 } from '../../shared/schema';
 import type { Env } from '../types';
 
@@ -41,11 +42,15 @@ async function sendTelegramMessage(
   basePayload: Record<string, unknown>
 ): Promise<TelegramSendResult> {
   const sendOnce = async (targetChatId: string) => {
-    return fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...basePayload, chat_id: targetChatId }),
-    });
+    try {
+      return await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...basePayload, chat_id: targetChatId }),
+      });
+    } catch {
+      return new Response('Không kết nối được Telegram', { status: 503 });
+    }
   };
 
   const res = await sendOnce(chatId);
@@ -72,7 +77,7 @@ async function sendTelegramMessage(
   if (migratedTo) {
     const retryRes = await sendOnce(migratedTo);
     if (retryRes.ok) {
-      console.warn(`Nhóm Telegram ${chatId} đã đổi sang ${migratedTo}. Nên cập nhật TELEGRAM_CHAT_ID.`);
+      console.warn(`Nhóm Telegram ${chatId} đã đổi sang ${migratedTo}. `);
       return { ok: true, chatId, migratedTo };
     }
     const retryText = await retryRes.text().catch(() => '');
@@ -83,36 +88,51 @@ async function sendTelegramMessage(
   return { ok: false, chatId, error: errDescription };
 }
 
+interface TelegramTarget {
+  chatId: string;
+  threadId: number | null;
+}
+
+interface BroadcastResult {
+  ok: boolean;
+  results: TelegramSendResult[];
+  error?: string;
+}
+
+/** Nhóm chung (cấu hình Worker): dự phòng khi phòng chưa cài nhóm riêng hoặc gửi bị lỗi. */
+function getSharedTargets(env: Env): TelegramTarget[] {
+  const threadIdNum = Number((env.TELEGRAM_THREAD_ID ?? '').trim());
+  const threadId = Number.isInteger(threadIdNum) && threadIdNum > 0 ? threadIdNum : null;
+  return (env.TELEGRAM_CHAT_ID ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((chatId) => ({ chatId, threadId }));
+}
+
+async function getDepartmentTarget(env: Env, department: string): Promise<TelegramTarget | null> {
+  const row = await env.DB.prepare('SELECT chat_id FROM telegram_groups WHERE department = ?')
+    .bind(department)
+    .first<{ chat_id: string }>();
+  return row?.chat_id ? { chatId: row.chat_id, threadId: null } : null;
+}
+
 async function broadcastTelegram(
   env: Env,
-  basePayload: Record<string, unknown>
-): Promise<{ ok: boolean; results: TelegramSendResult[]; error?: string }> {
+  basePayload: Record<string, unknown>,
+  targets: TelegramTarget[]
+): Promise<BroadcastResult> {
   const token = normalizeBotToken(env.TELEGRAM_BOT_TOKEN);
-  const chatIdsRaw = (env.TELEGRAM_CHAT_ID ?? '').trim();
-
   if (!token) {
     return { ok: false, results: [], error: 'Chưa cấu hình TELEGRAM_BOT_TOKEN' };
   }
-  if (!chatIdsRaw) {
+  if (targets.length === 0) {
     return { ok: false, results: [], error: 'Chưa cấu hình TELEGRAM_CHAT_ID' };
   }
 
-  const chatIds = chatIdsRaw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (chatIds.length === 0) {
-    return { ok: false, results: [], error: 'TELEGRAM_CHAT_ID đang trống' };
-  }
-
-  const threadIdNum = Number((env.TELEGRAM_THREAD_ID ?? '').trim());
-  const payload =
-    Number.isInteger(threadIdNum) && threadIdNum > 0
-      ? { ...basePayload, message_thread_id: threadIdNum }
-      : basePayload;
-
   const results: TelegramSendResult[] = [];
-  for (const chatId of chatIds) {
+  for (const { chatId, threadId } of targets) {
+    const payload = threadId ? { ...basePayload, message_thread_id: threadId } : basePayload;
     results.push(await sendTelegramMessage(token, chatId, payload));
   }
 
@@ -122,6 +142,22 @@ async function broadcastTelegram(
     results,
     error: failed.length > 0 ? failed.map((f) => `${f.chatId}: ${f.error}`).join('; ') : undefined,
   };
+}
+
+/** Gửi vào nhóm của phòng; Telegram báo nhóm đã đổi mã thì lưu luôn mã mới. */
+async function sendToDepartment(
+  env: Env,
+  basePayload: Record<string, unknown>,
+  target: TelegramTarget
+): Promise<BroadcastResult> {
+  const out = await broadcastTelegram(env, basePayload, [target]);
+  const migratedTo = out.results[0]?.migratedTo;
+  if (migratedTo) {
+    await env.DB.prepare('UPDATE telegram_groups SET chat_id = ? WHERE chat_id = ?')
+      .bind(migratedTo, target.chatId)
+      .run();
+  }
+  return out;
 }
 
 async function loadFromR2(
@@ -303,9 +339,25 @@ export async function sendNewRequestTelegram(
     };
   }
 
-  const out = await broadcastTelegram(env, basePayload);
-  if (!out.ok && out.error) {
-    console.error('Telegram broadcast error:', out.error);
+  const sharedTargets = getSharedTargets(env);
+  const departmentTarget = await getDepartmentTarget(env, data.department).catch((err) => {
+    console.error('Lỗi đọc nhóm Telegram của phòng:', err);
+    return null;
+  });
+
+  let threadId: number | null = null;
+  let out = departmentTarget ? await sendToDepartment(env, basePayload, departmentTarget) : null;
+  if (!out?.ok) {
+    if (out) {
+      console.error(`Gửi nhóm Telegram ${data.department} thất bại:`, out.error);
+      lines.unshift(
+        `⚠️ <b>Không gửi được vào nhóm Telegram của ${escapeTelegramHtml(data.department)}</b>`,
+        ``
+      );
+    }
+    threadId = sharedTargets[0]?.threadId ?? null;
+    out = await broadcastTelegram(env, { ...basePayload, text: lines.join('\n') }, sharedTargets);
+    if (!out.ok) console.error('Telegram broadcast error:', out.error);
   }
 
   // Gửi kèm toàn bộ tệp đính kèm (ảnh + tài liệu PDF/Word/Excel...) trực tiếp từ R2
@@ -329,9 +381,6 @@ export async function sendNewRequestTelegram(
     ]);
 
     if (loadedPhotos.length > 0 || loadedDocs.length > 0) {
-      const threadIdNum = Number((env.TELEGRAM_THREAD_ID ?? '').trim());
-      const threadId = Number.isInteger(threadIdNum) && threadIdNum > 0 ? threadIdNum : null;
-
       for (const res of out.results) {
         if (!res.ok) continue;
         const targetChatId = res.migratedTo || res.chatId;
@@ -344,14 +393,65 @@ export async function sendNewRequestTelegram(
   return { ok: out.ok, results: out.results };
 }
 
+/** Có department: gửi thử nhóm của phòng đó; không có: gửi thử nhóm chung. */
 export async function sendTestTelegram(
   env: Env,
-  triggeredByEmail: string
-): Promise<{ ok: boolean; results: TelegramSendResult[]; error?: string }> {
-  return broadcastTelegram(env, {
-    text: `✅ <b>Kết nối Telegram Bot Miyako Home thành công!</b>\n• Kiểm tra bởi: ${escapeTelegramHtml(
-      triggeredByEmail
-    )}`,
+  triggeredByEmail: string,
+  department?: string
+): Promise<BroadcastResult> {
+  const payload = {
+    text: [
+      `✅ <b>Kết nối Telegram Bot Miyako Home thành công!</b>`,
+      `• Nhóm nhận đơn: ${escapeTelegramHtml(department ?? 'Nhóm chung (dự phòng)')}`,
+      `• Kiểm tra bởi: ${escapeTelegramHtml(triggeredByEmail)}`,
+    ].join('\n'),
     parse_mode: 'HTML',
-  });
+  };
+  if (!department) return broadcastTelegram(env, payload, getSharedTargets(env));
+
+  const target = await getDepartmentTarget(env, department);
+  if (!target) return { ok: false, results: [], error: `${department} chưa cài nhóm Telegram` };
+  return sendToDepartment(env, payload, target);
+}
+
+interface TelegramChat {
+  id: number;
+  type: string;
+  title?: string;
+}
+
+interface TelegramUpdate {
+  message?: { chat: TelegramChat; migrate_to_chat_id?: number };
+  my_chat_member?: { chat: TelegramChat; new_chat_member: { status: string } };
+}
+
+/**
+ * Các nhóm bot vừa được thêm vào hoặc có hoạt động gần đây (Telegram chỉ giữ khoảng 24 giờ).
+ * Không gửi offset nên chỉ đọc, không xóa cập nhật nào.
+ */
+export async function discoverTelegramChats(env: Env): Promise<TelegramChatOption[]> {
+  const token = normalizeBotToken(env.TELEGRAM_BOT_TOKEN);
+  if (!token) throw new Error('Chưa cấu hình TELEGRAM_BOT_TOKEN');
+
+  const res = await fetch(`https://api.telegram.org/bot${token}/getUpdates?limit=100`);
+  const data = (await res.json()) as {
+    ok: boolean;
+    description?: string;
+    result?: TelegramUpdate[];
+  };
+  if (!data.ok) throw new Error(data.description || `HTTP ${res.status}`);
+
+  const found = new Map<string, string>();
+  for (const { message, my_chat_member: member } of data.result ?? []) {
+    const chat = member?.chat ?? message?.chat;
+    if (!chat || (chat.type !== 'group' && chat.type !== 'supergroup')) continue;
+    const id = String(chat.id);
+    const left = member && ['left', 'kicked'].includes(member.new_chat_member.status);
+    if (left || message?.migrate_to_chat_id) {
+      found.delete(id);
+    } else {
+      found.set(id, chat.title || id);
+    }
+  }
+  return [...found].map(([id, title]) => ({ id, title }));
 }

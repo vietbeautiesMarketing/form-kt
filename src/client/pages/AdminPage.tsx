@@ -53,6 +53,7 @@ import {
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
 import { RoleManagerModal } from '../components/RoleManagerModal';
 import { SettingsMenu } from '../components/SettingsMenu';
+import { TelegramGroupsModal } from '../components/TelegramGroupsModal';
 import { formatDigitsWithDots } from '../utils/number';
 
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
@@ -154,8 +155,7 @@ export function AdminPage() {
   const [newStaffDept, setNewStaffDept] = useState<string>(DEPARTMENTS[0]);
   const [savingStaff, setSavingStaff] = useState(false);
 
-  const [testingTelegram, setTestingTelegram] = useState(false);
-  const [telegramAlert, setTelegramAlert] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [department, setDepartment] = useState('');
@@ -498,36 +498,6 @@ export function AdminPage() {
     }
   }
 
-  async function handleTestTelegram() {
-    setTestingTelegram(true);
-    setTelegramAlert(null);
-    try {
-      const res = await fetch('/api/admin/test-telegram', { method: 'POST' });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        results?: Array<{ chatId: string; migratedTo?: string }>;
-      };
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Gửi thử Telegram thất bại');
-      }
-      const migrated = data.results?.find((r) => r.migratedTo)?.migratedTo;
-      setTelegramAlert({
-        ok: true,
-        text: migrated
-          ? `Đã gửi tin nhắn test! Lưu ý: nhóm Telegram đã nâng cấp sang ID mới (${migrated}), bạn nên cập nhật TELEGRAM_CHAT_ID trong wrangler.jsonc.`
-          : 'Đã gửi tin nhắn test thành công vào nhóm Telegram!',
-      });
-    } catch (err) {
-      setTelegramAlert({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Lỗi kết nối Telegram',
-      });
-    } finally {
-      setTestingTelegram(false);
-    }
-  }
-
   const exportUrl = `/api/admin/export.csv?${buildFilterQuery().toString()}`;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -660,8 +630,7 @@ export function AdminPage() {
               Xuất CSV
             </a>
             <SettingsMenu
-              onTestTelegram={isAdmin ? handleTestTelegram : undefined}
-              testingTelegram={testingTelegram}
+              onOpenTelegramGroups={isAdmin ? () => setShowTelegramModal(true) : undefined}
               onLogout={handleLogout}
             />
           </div>
@@ -669,24 +638,6 @@ export function AdminPage() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-4 px-3.5 py-4 sm:space-y-5 sm:px-6 sm:py-6">
-        {telegramAlert && (
-          <div
-            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
-              telegramAlert.ok
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-red-200 bg-red-50 text-red-700'
-            }`}
-          >
-            <span>{telegramAlert.text}</span>
-            <button
-              type="button"
-              onClick={() => setTelegramAlert(null)}
-              className="cursor-pointer rounded p-1 hover:bg-black/5"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
         {/* 6 thẻ thống kê */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6">
           <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
@@ -1533,6 +1484,11 @@ export function AdminPage() {
       {/* Modal Phân quyền 4 cấp (Admin) */}
       {isAdmin && (
         <RoleManagerModal open={showRoleModal} onClose={() => setShowRoleModal(false)} />
+      )}
+
+      {/* Modal Nhóm Telegram từng phòng (Admin) */}
+      {isAdmin && (
+        <TelegramGroupsModal open={showTelegramModal} onClose={() => setShowTelegramModal(false)} />
       )}
 
       {/* Modal Danh sách nhân viên thuộc phòng ban (chỉ Trưởng phòng) */}

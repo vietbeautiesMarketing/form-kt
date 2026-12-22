@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, LogOut, Send, Settings } from 'lucide-react';
+import { LogOut, Send, Settings } from 'lucide-react';
 
 interface SettingsMenuProps {
-  /** Chỉ truyền cho Admin; không có thì ẩn mục Test Telegram. */
-  onTestTelegram?: () => void;
-  testingTelegram?: boolean;
+  /** Chỉ truyền cho Admin; không có thì ẩn mục Nhóm Telegram. */
+  onOpenTelegramGroups?: () => void;
   onLogout: () => void;
 }
 
 const ITEM_CLASSES =
   'flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2.5 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:bg-slate-50 focus-visible:outline-none disabled:opacity-60';
 
-export function SettingsMenu({ onTestTelegram, testingTelegram, onLogout }: SettingsMenuProps) {
+export function SettingsMenu({ onOpenTelegramGroups, onLogout }: SettingsMenuProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -54,31 +53,26 @@ export function SettingsMenu({ onTestTelegram, testingTelegram, onLogout }: Sett
       >
         {/* Ký tự rỗng giữ chiều cao bằng các nút có chữ bên cạnh */}
         <span aria-hidden="true">&#8203;</span>
-        {testingTelegram ? (
-          <Loader2 className="h-4 w-4 animate-spin" />
-        ) : (
-          <Settings className="h-4 w-4" />
-        )}
+        <Settings className="h-4 w-4" />
       </button>
 
       {open && (
         <div className="absolute right-0 top-full z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-          {onTestTelegram && (
+          {onOpenTelegramGroups && (
             <button
               type="button"
-              onClick={() => run(onTestTelegram)}
-              disabled={testingTelegram}
+              onClick={() => run(onOpenTelegramGroups)}
               className={ITEM_CLASSES}
             >
               <Send className="h-4 w-4 text-sky-600" />
-              Test Telegram
+              Nhóm Telegram
             </button>
           )}
           <button
             type="button"
             onClick={() => run(onLogout)}
             className={`${ITEM_CLASSES} hover:text-red-600 ${
-              onTestTelegram ? 'border-t border-slate-100' : ''
+              onOpenTelegramGroups ? 'border-t border-slate-100' : ''
             }`}
           >
             <LogOut className="h-4 w-4" />

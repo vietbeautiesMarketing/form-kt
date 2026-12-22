@@ -4,7 +4,7 @@
 - **Đăng nhập Google (Miễn phí)**:
   - Nhân viên Sales đăng nhập Google khi tạo đơn trên `/`, hệ thống tự lưu `created_by_email`.
   - Vào `/admin`: **Admin** xem được **tất cả các đơn**, cập nhật trạng thái xử lý & cấp quyền Admin cho email khác; **tài khoản thường** chỉ xem được **các đơn do chính mình tạo**.
-- **Thông báo Telegram**: Tự động gửi tin nhắn báo đơn mới vào nhóm Telegram kèm nút mở chi tiết phiếu.
+- **Thông báo Telegram**: Tự động gửi tin nhắn báo đơn mới vào nhóm Telegram của từng phòng (Admin cài trong nút răng cưa → Nhóm Telegram) kèm nút mở chi tiết phiếu. `TELEGRAM_CHAT_ID` là nhóm chung dự phòng.
 
 ---
 

@@ -146,9 +146,21 @@ const commonRequestSchema = z.object({
     .default([]),
 });
 
-const requiredShippingLabelSchema = z.object(attachmentInputSchema.shape, {
-  required_error: 'Vui lòng đính kèm Phiếu giao hàng của sàn',
-});
+export const PDF_MIME_TYPE = 'application/pdf';
+export const PDF_LABEL_REQUIRED_MESSAGE = 'Phiếu giao hàng phải là file PDF';
+
+/** TikTok và Shopee: bắt buộc có phiếu giao hàng của sàn, chỉ nhận PDF để kho in rõ mã vạch. */
+export function isPdfLabelRequired(channel: string): boolean {
+  return channel === 'TikTok' || channel === 'Shopee';
+}
+
+const requiredShippingLabelSchema = z
+  .object(attachmentInputSchema.shape, {
+    required_error: 'Vui lòng đính kèm Phiếu giao hàng của sàn',
+  })
+  .refine((label) => label.contentType === PDF_MIME_TYPE, {
+    message: PDF_LABEL_REQUIRED_MESSAGE,
+  });
 
 const directRequestSchema = commonRequestSchema.extend({
   salesChannel: z.literal(DEFAULT_SALES_CHANNEL),
@@ -325,6 +337,20 @@ export function canViewShippingFee(role: UserRole): boolean {
 /** Tổng phí cước: Admin xem mọi phòng, Trưởng phòng chỉ xem phòng mình. */
 export function canViewShippingFeeTotal(role: UserRole): boolean {
   return role === 'admin' || role === 'manager';
+}
+
+export const telegramGroupSchema = z.object({
+  department: z.enum(DEPARTMENTS, { message: 'Phòng ban không hợp lệ' }),
+  /** Mã nhóm Telegram luôn là số âm; để trống là gỡ nhóm */
+  chatId: z
+    .string()
+    .trim()
+    .regex(/^(-\d{5,20})?$/, 'Mã nhóm Telegram phải là số âm, ví dụ -1001234567890'),
+});
+
+export interface TelegramChatOption {
+  id: string;
+  title: string;
 }
 
 export const upsertUserRoleSchema = z

@@ -21,10 +21,13 @@ import {
   getLockedDepartment,
   getNoteError,
   isAllowedMimeType,
+  isPdfLabelRequired,
   isMarketplaceChannel,
   MAX_ATTACHMENTS,
   MAX_FILE_SIZE_BYTES,
   NO_NOTE_TEXT,
+  PDF_LABEL_REQUIRED_MESSAGE,
+  PDF_MIME_TYPE,
   SALES_CHANNELS,
   type AttachmentInput,
   type AuthUser,
@@ -205,6 +208,11 @@ export function FormPage() {
 
   async function handleLabelSelected(file: File | undefined) {
     if (!file) return;
+    if (labelRequired && file.type !== PDF_MIME_TYPE) {
+      setFieldErrors((prev) => ({ ...prev, shippingLabel: PDF_LABEL_REQUIRED_MESSAGE }));
+      if (labelInputRef.current) labelInputRef.current.value = '';
+      return;
+    }
     setLabelUploading(true);
     clearFieldErrors('shippingLabel');
     try {
@@ -239,6 +247,10 @@ export function FormPage() {
     // Mỗi kênh có bộ ô bắt buộc riêng nên bỏ lỗi của kênh trước
     setFieldErrors({});
     setSubmitError(null);
+    // "Sàn khác" nhận phiếu dạng hình, TikTok/Shopee chỉ nhận PDF
+    if (isPdfLabelRequired(channel) && shippingLabel && shippingLabel.contentType !== PDF_MIME_TYPE) {
+      clearShippingLabel();
+    }
   }
 
   function handleCodChange(e: ChangeEvent<HTMLInputElement>) {
@@ -469,7 +481,7 @@ export function FormPage() {
   const lockedDepartment = getLockedDepartment(authUser);
   const isMarketplace = isMarketplaceChannel(form.salesChannel);
   // TikTok và Shopee: không cần địa chỉ, bắt buộc có phiếu giao hàng của sàn
-  const labelRequired = form.salesChannel === 'TikTok' || form.salesChannel === 'Shopee';
+  const labelRequired = isPdfLabelRequired(form.salesChannel);
   const showAddress = !labelRequired;
   const addressRequired = !isMarketplace;
   const hasItemErrors = Object.keys(fieldErrors).some((key) => key.startsWith('items'));
@@ -835,12 +847,14 @@ export function FormPage() {
                 )}
               </div>
               <p className="mt-0.5 text-xs italic text-slate-500">
-                (file PDF hoặc ảnh phiếu tải từ sàn, để kho in và dán lên kiện)
+                {labelRequired
+                  ? '(chỉ nhận file PDF tải từ sàn, để kho in và dán lên kiện)'
+                  : '(file PDF hoặc ảnh phiếu tải từ sàn, để kho in và dán lên kiện)'}
               </p>
               <input
                 ref={labelInputRef}
                 type="file"
-                accept="image/*,.pdf"
+                accept={labelRequired ? '.pdf,application/pdf' : 'image/*,.pdf'}
                 onChange={(e) => handleLabelSelected(e.target.files?.[0])}
                 className="hidden"
               />
