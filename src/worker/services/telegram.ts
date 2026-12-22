@@ -5,8 +5,10 @@ import {
   getDefaultCarrier,
   getTotalQuantity,
   isMarketplaceChannel,
+  STATUS_LABELS,
   type AttachmentInput,
   type CreateRequestInput,
+  type RequestStatus,
   type TelegramChatOption,
 } from '../../shared/schema';
 import type { Env } from '../types';
@@ -265,26 +267,47 @@ async function sendDocumentsToChat(
   }
 }
 
+/** Các trường của đơn dùng trong tin nhắn; lấy được từ form lẫn từ database. */
+type TelegramOrder = Pick<
+  CreateRequestInput,
+  | 'requestCode'
+  | 'department'
+  | 'trackingCode'
+  | 'requesterName'
+  | 'customerName'
+  | 'customerPhone'
+  | 'shippingAddress'
+  | 'codAmount'
+  | 'desiredDeliveryDate'
+  | 'items'
+  | 'noteText'
+> & { salesChannel: string };
+
 export async function sendNewRequestTelegram(
   env: Env,
   record: {
     id: string;
     createdAt: string;
     createdByEmail?: string;
-    data: CreateRequestInput;
+    data: TelegramOrder;
     attachments: AttachmentInput[];
+    /** Chỉ truyền khi gửi lại đơn đã có: ghi rõ là gửi lại, kèm trạng thái và ĐVVC hiện tại */
+    resend?: { status: RequestStatus; shippingCarrier: string };
   }
-): Promise<{ ok: boolean; results: TelegramSendResult[] }> {
-  const { data, attachments } = record;
+): Promise<{ ok: boolean; sentToDepartment: boolean; error?: string }> {
+  const { data, attachments, resend } = record;
   const itemsLines = data.items
     .map((item, i) => `  ${i + 1}. ${escapeTelegramHtml(item.name)} x${item.quantity}`)
     .join('\n');
 
   const isMarketplace = isMarketplaceChannel(data.salesChannel);
-  const carrier = getDefaultCarrier(data.salesChannel, data.department);
+  const carrier = resend?.shippingCarrier || getDefaultCarrier(data.salesChannel, data.department);
   const lines = [
-    `📦 <b>YÊU CẦU ĐÓNG GÓI MỚI — MIYAKO HOME</b>`,
+    resend
+      ? `🔁 <b>GỬI LẠI YÊU CẦU ĐÓNG GÓI — MIYAKO HOME</b>`
+      : `📦 <b>YÊU CẦU ĐÓNG GÓI MỚI — MIYAKO HOME</b>`,
     ``,
+    ...(resend ? [`• <b>Trạng thái:</b> ${STATUS_LABELS[resend.status]}`] : []),
     `• <b>Mã phiếu:</b> <code>${escapeTelegramHtml(data.requestCode)}</code>`,
     `• <b>Kênh bán:</b> <b>${escapeTelegramHtml(data.salesChannel)}</b>`,
     `• <b>Phòng ban:</b> ${escapeTelegramHtml(data.department)}`,
@@ -344,6 +367,7 @@ export async function sendNewRequestTelegram(
 
   let threadId: number | null = null;
   let out = departmentTarget ? await sendToDepartment(env, basePayload, departmentTarget) : null;
+  const sentToDepartment = Boolean(out?.ok);
   if (!out?.ok) {
     if (out) {
       console.error(`Gửi nhóm Telegram ${data.department} thất bại:`, out.error);
@@ -387,7 +411,7 @@ export async function sendNewRequestTelegram(
     }
   }
 
-  return { ok: out.ok, results: out.results };
+  return { ok: out.ok, sentToDepartment, error: out.error };
 }
 
 /** Có department: gửi thử nhóm của phòng đó; không có: gửi thử nhóm chung. */

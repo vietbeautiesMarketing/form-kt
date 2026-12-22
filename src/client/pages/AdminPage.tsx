@@ -51,6 +51,7 @@ import {
   type RequestStatus,
 } from '../../shared/schema';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
+import { ResendTelegramButton } from '../components/ResendTelegramButton';
 import { RoleManagerModal } from '../components/RoleManagerModal';
 import { SettingsMenu } from '../components/SettingsMenu';
 import { TelegramGroupsModal } from '../components/TelegramGroupsModal';
@@ -1121,6 +1122,9 @@ export function AdminPage() {
                   <p className="text-xs text-slate-500">
                     Tạo lúc {formatDateTimeVn(detailRequest.created_at)}
                   </p>
+                )}
+                {isAdmin && detailRequest && (
+                  <ResendTelegramButton key={detailRequest.id} requestId={detailRequest.id} />
                 )}
               </div>
               <button

@@ -35,6 +35,7 @@ import {
   upsertUserRoleSchema,
   type AttachmentRecord,
   type AuthUser,
+  type Department,
   type DepartmentStaffSummary,
   type PackingRequestRecord,
   type RequestStatus,
@@ -626,6 +627,62 @@ app.get('/api/admin/requests/:id', async (c) => {
   return c.json({
     request: toVisibleRecord(user, request),
     attachments: attachmentsResult.results ?? [],
+  });
+});
+
+app.post('/api/admin/requests/:id/resend-telegram', requireAdminRole, async (c) => {
+  const id = c.req.param('id');
+  const [request, attachments] = await Promise.all([
+    c.env.DB.prepare('SELECT * FROM packing_requests WHERE id = ?')
+      .bind(id)
+      .first<PackingRequestRecord>(),
+    c.env.DB.prepare(
+      'SELECT * FROM request_attachments WHERE request_id = ? ORDER BY kind DESC, created_at ASC'
+    )
+      .bind(id)
+      .all<AttachmentRecord>(),
+  ]);
+  if (!request) {
+    return c.json({ error: 'Không tìm thấy phiếu yêu cầu' }, 404);
+  }
+  const items = parseStoredItems(request.items_json);
+  if (!items) {
+    return c.json({ error: 'Đơn cũ chưa tách số lượng hàng nên không gửi lại được' }, 400);
+  }
+
+  const result = await sendNewRequestTelegram(c.env, {
+    id: request.id,
+    createdAt: request.created_at,
+    createdByEmail: request.created_by_email,
+    data: {
+      requestCode: request.request_code,
+      salesChannel: request.sales_channel,
+      department: request.department as Department,
+      trackingCode: request.tracking_code,
+      requesterName: request.requester_name,
+      customerName: request.customer_name,
+      customerPhone: request.customer_phone,
+      shippingAddress: request.shipping_address,
+      codAmount: request.cod_amount,
+      desiredDeliveryDate: request.desired_delivery_date,
+      items,
+      noteText: request.note_text,
+    },
+    attachments: (attachments.results ?? []).map((att) => ({
+      r2Key: att.r2_key,
+      fileName: att.file_name,
+      contentType: att.content_type,
+      fileSize: att.file_size,
+    })),
+    resend: { status: request.status, shippingCarrier: request.shipping_carrier ?? '' },
+  });
+  if (!result.ok) {
+    return c.json({ error: `Gửi Telegram thất bại: ${result.error ?? 'không rõ lý do'}` }, 502);
+  }
+  return c.json({
+    sentTo: result.sentToDepartment
+      ? `nhóm ${request.department}`
+      : `nhóm chung (nhóm ${request.department} chưa cài hoặc bị lỗi)`,
   });
 });
 
