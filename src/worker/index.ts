@@ -30,6 +30,7 @@ import {
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
   updateRequestSchema,
+  telegramBotSchema,
   telegramGroupSchema,
   upsertUserRoleSchema,
   type AttachmentRecord,
@@ -51,6 +52,7 @@ import {
   verifyGoogleIdToken,
 } from './middleware/auth';
 import { discoverTelegramChats, sendNewRequestTelegram, sendTestTelegram } from './services/telegram';
+import { getBotInfo, removeCustomBot, saveCustomBot } from './services/telegramBot';
 import type { AppVariables, Env } from './types';
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
@@ -1088,6 +1090,27 @@ app.delete('/api/admin/users/:email', requireAdminRole, async (c) => {
     c.env.DB.prepare('DELETE FROM admin_users WHERE email = ?').bind(targetEmail),
   ]);
   return c.json({ ok: true });
+});
+
+app.get('/api/admin/telegram-bot', requireAdminRole, async (c) => {
+  return c.json(await getBotInfo(c.env));
+});
+
+app.put('/api/admin/telegram-bot', requireAdminRole, async (c) => {
+  const parsed = telegramBotSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Dữ liệu không hợp lệ' }, 400);
+  }
+  try {
+    return c.json(await saveCustomBot(c.env, parsed.data.token, c.get('user').email));
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không lưu được bot' }, 400);
+  }
+});
+
+app.delete('/api/admin/telegram-bot', requireAdminRole, async (c) => {
+  await removeCustomBot(c.env);
+  return c.json(await getBotInfo(c.env));
 });
 
 app.get('/api/admin/telegram-groups', requireAdminRole, async (c) => {

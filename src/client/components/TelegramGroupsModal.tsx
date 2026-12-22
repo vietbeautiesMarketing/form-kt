@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Search, Send, X } from 'lucide-react';
 import { DEPARTMENTS, type Department, type TelegramChatOption } from '../../shared/schema';
+import { requestJson, sendJson, toErrorNotice, type Notice } from '../utils/api';
+import { NoticeText } from './NoticeText';
+import { TelegramBotSection } from './TelegramBotSection';
 
 interface TelegramGroupsModalProps {
   open: boolean;
@@ -9,47 +12,11 @@ interface TelegramGroupsModalProps {
 
 type ChatIds = Record<string, string>;
 
-interface Notice {
-  ok: boolean;
-  text: string;
-}
-
 const API_URL = '/api/admin/telegram-groups';
 const SHARED_KEY = 'shared';
 
 const SECONDARY_BUTTON =
   'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';
-
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
-  const data = (await res.json()) as T & { error?: string };
-  if (!res.ok) throw new Error(data.error || 'Có lỗi xảy ra, vui lòng thử lại');
-  return data;
-}
-
-function sendJson<T>(url: string, method: string, body: unknown): Promise<T> {
-  return requestJson<T>(url, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-}
-
-function toErrorNotice(err: unknown): Notice {
-  return { ok: false, text: err instanceof Error ? err.message : 'Lỗi kết nối máy chủ' };
-}
-
-function NoticeText({ notice }: { notice: Notice | undefined }) {
-  if (!notice) return null;
-  return (
-    <p
-      role="status"
-      className={`mt-2 text-xs font-medium ${notice.ok ? 'text-emerald-700' : 'text-red-600'}`}
-    >
-      {notice.text}
-    </p>
-  );
-}
 
 export function TelegramGroupsModal({ open, onClose }: TelegramGroupsModalProps) {
   const [saved, setSaved] = useState<ChatIds>({});
@@ -57,7 +24,7 @@ export function TelegramGroupsModal({ open, onClose }: TelegramGroupsModalProps)
   const [loading, setLoading] = useState(false);
   /** Khóa của thao tác đang chạy, vd. "save:Phòng KD1" */
   const [busy, setBusy] = useState<string | null>(null);
-  const [notices, setNotices] = useState<Record<string, Notice>>({});
+  const [notices, setNotices] = useState<Partial<Record<string, Notice>>>({});
   const [chats, setChats] = useState<TelegramChatOption[]>([]);
 
   const load = useCallback(async () => {
@@ -161,9 +128,16 @@ export function TelegramGroupsModal({ open, onClose }: TelegramGroupsModalProps)
         </div>
 
         <div className="space-y-4 p-4 sm:p-6">
+          <TelegramBotSection
+            onBotChanged={() => {
+              // Kết quả thử và nhóm tìm được là của bot cũ
+              setChats([]);
+              setNotices((prev) => (prev.load ? { load: prev.load } : {}));
+            }}
+          />
           <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4">
             <ol className="list-decimal space-y-1 pl-4 text-sm text-slate-700">
-              <li>Thêm bot vào nhóm Telegram của từng phòng.</li>
+              <li>Thêm bot ở trên vào nhóm Telegram của từng phòng.</li>
               <li>Bấm "Tìm nhóm" và chọn nhóm cho phòng.</li>
               <li>Bấm "Lưu", rồi "Gửi thử".</li>
             </ol>

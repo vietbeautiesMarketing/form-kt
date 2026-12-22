@@ -348,6 +348,24 @@ export const telegramGroupSchema = z.object({
     .regex(/^(-\d{5,20})?$/, 'Mã nhóm Telegram phải là số âm, ví dụ -1001234567890'),
 });
 
+export const telegramBotSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .regex(
+      /^\d{5,20}:[\w-]{30,}$/,
+      'Token bot không đúng định dạng, hãy chép nguyên dòng token từ @BotFather'
+    ),
+});
+
+export interface TelegramBotInfo {
+  /** true: bot Admin cài trên web; false: bot mặc định trong cấu hình Worker */
+  isCustom: boolean;
+  name?: string;
+  username?: string;
+  error?: string;
+}
+
 export interface TelegramChatOption {
   id: string;
   title: string;
