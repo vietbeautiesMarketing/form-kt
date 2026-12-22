@@ -3,12 +3,19 @@ import { z } from 'zod';
 export const DEPARTMENTS = ['Phòng KD1', 'Phòng KD2', 'Phòng KDM'] as const;
 export type Department = (typeof DEPARTMENTS)[number];
 
-export const REQUEST_STATUSES = ['pending', 'packing', 'shipped', 'cancelled'] as const;
+export const REQUEST_STATUSES = [
+  'pending',
+  'packing',
+  'awaiting_pickup',
+  'shipped',
+  'cancelled',
+] as const;
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 export const STATUS_LABELS: Record<RequestStatus, string> = {
   pending: 'Mới tiếp nhận',
   packing: 'Đang đóng gói',
+  awaiting_pickup: 'Chờ vận chuyển',
   shipped: 'Đã giao hàng',
   cancelled: 'Đã hủy',
 };
@@ -473,6 +480,7 @@ export interface RequestStats {
   totalCount: number;
   pendingCount: number;
   packingCount: number;
+  awaitingPickupCount: number;
   shippedCount: number;
   cancelledCount: number;
   /** Không tính đơn đã hủy */

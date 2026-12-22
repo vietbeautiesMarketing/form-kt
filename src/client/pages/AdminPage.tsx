@@ -60,6 +60,7 @@ import { formatDigitsWithDots } from '../utils/number';
 const STATUS_BADGE_CLASSES: Record<RequestStatus, string> = {
   pending: 'bg-amber-100 text-amber-800 border-amber-200',
   packing: 'bg-blue-100 text-blue-800 border-blue-200',
+  awaiting_pickup: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   shipped: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
 };
@@ -177,6 +178,7 @@ export function AdminPage() {
     totalCount: 0,
     pendingCount: 0,
     packingCount: 0,
+    awaitingPickupCount: 0,
     shippedCount: 0,
     cancelledCount: 0,
     totalCod: 0,
@@ -639,8 +641,8 @@ export function AdminPage() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-4 px-3.5 py-4 sm:space-y-5 sm:px-6 sm:py-6">
-        {/* 6 thẻ thống kê */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6">
+        {/* 7 thẻ thống kê; thẻ COD rộng hơn để không cắt số tiền */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-8">
           <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-slate-500">Tổng số phiếu</div>
             <div className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl">{stats.totalCount}</div>
@@ -653,6 +655,10 @@ export function AdminPage() {
             <div className="text-xs font-medium text-blue-700">Đang đóng gói</div>
             <div className="mt-1 text-xl font-bold text-blue-800 sm:text-2xl">{stats.packingCount}</div>
           </div>
+          <div className="min-w-0 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 shadow-2xs sm:p-4">
+            <div className="text-xs font-medium text-indigo-700">Chờ vận chuyển</div>
+            <div className="mt-1 text-xl font-bold text-indigo-800 sm:text-2xl">{stats.awaitingPickupCount}</div>
+          </div>
           <div className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 shadow-2xs sm:p-4">
             <div className="text-xs font-medium text-emerald-700">Đã giao hàng</div>
             <div className="mt-1 text-xl font-bold text-emerald-800 sm:text-2xl">{stats.shippedCount}</div>
@@ -662,11 +668,11 @@ export function AdminPage() {
             <div className="mt-1 text-xl font-bold text-red-800 sm:text-2xl">{stats.cancelledCount}</div>
           </div>
           <div
-            className="min-w-0 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5 shadow-2xs sm:p-4"
+            className="col-span-2 min-w-0 rounded-xl border border-orange-200 bg-orange-50/60 p-3.5 shadow-2xs sm:col-span-3 sm:p-4 lg:col-span-2"
             title="Không tính đơn đã hủy"
           >
             <div className="text-xs font-medium text-[#D4581F]">Tổng tiền COD</div>
-            <div className="mt-1 truncate text-base font-bold text-[#D4581F] sm:text-xl lg:text-lg xl:text-xl">
+            <div className="mt-1 truncate text-xl font-bold text-[#D4581F] sm:text-2xl">
               {formatVnd(stats.totalCod)}
             </div>
           </div>

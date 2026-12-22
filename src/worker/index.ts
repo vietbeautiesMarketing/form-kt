@@ -522,7 +522,7 @@ app.get('/api/admin/requests', async (c) => {
       total: 0,
       page,
       pageSize,
-      stats: { totalCount: 0, pendingCount: 0, packingCount: 0, shippedCount: 0, cancelledCount: 0, totalCod: 0 },
+      stats: { totalCount: 0, pendingCount: 0, packingCount: 0, awaitingPickupCount: 0, shippedCount: 0, cancelledCount: 0, totalCod: 0 },
     });
   }
 
@@ -544,6 +544,7 @@ app.get('/api/admin/requests', async (c) => {
       COUNT(*) AS totalCount,
       COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pendingCount,
       COALESCE(SUM(CASE WHEN status = 'packing' THEN 1 ELSE 0 END), 0) AS packingCount,
+      COALESCE(SUM(CASE WHEN status = 'awaiting_pickup' THEN 1 ELSE 0 END), 0) AS awaitingPickupCount,
       COALESCE(SUM(CASE WHEN status = 'shipped' THEN 1 ELSE 0 END), 0) AS shippedCount,
       COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelledCount,
       COALESCE(SUM(CASE WHEN status != 'cancelled' THEN cod_amount ELSE 0 END), 0) AS totalCod
@@ -555,6 +556,7 @@ app.get('/api/admin/requests', async (c) => {
       totalCount: number;
       pendingCount: number;
       packingCount: number;
+      awaitingPickupCount: number;
       shippedCount: number;
       cancelledCount: number;
       totalCod: number;
@@ -595,6 +597,7 @@ app.get('/api/admin/requests', async (c) => {
       totalCount: statsRow?.totalCount ?? 0,
       pendingCount: statsRow?.pendingCount ?? 0,
       packingCount: statsRow?.packingCount ?? 0,
+      awaitingPickupCount: statsRow?.awaitingPickupCount ?? 0,
       shippedCount: statsRow?.shippedCount ?? 0,
       cancelledCount: statsRow?.cancelledCount ?? 0,
       totalCod: statsRow?.totalCod ?? 0,
