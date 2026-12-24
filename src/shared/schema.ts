@@ -183,13 +183,11 @@ const directRequestSchema = commonRequestSchema.extend({
     .trim()
     .min(1, 'Vui lòng nhập SĐT khách hàng / người nhận')
     .max(30)
-    .refine(
-      (val) => {
-        const digits = val.replace(/[\s.\-+()]/g, '');
-        return /^\d{9,11}$/.test(digits);
-      },
-      { message: 'Số điện thoại không hợp lệ (cần 9–11 chữ số)' }
-    ),
+    // Bỏ dấu ngăn cách, đổi đầu +84 thành 0 để luôn lưu cùng một dạng
+    .transform((val) => val.replace(/[\s.\-()]/g, '').replace(/^\+840?/, '0'))
+    .refine((val) => /^0\d{9}$/.test(val), {
+      message: 'Số điện thoại phải đủ 10 số, bắt đầu bằng 0',
+    }),
   shippingAddress: z.string().trim().min(1, 'Vui lòng nhập Địa chỉ giao hàng').max(500),
   codAmount: z
     .number({ invalid_type_error: 'Số tiền thu COD phải là số' })
