@@ -51,6 +51,7 @@ import {
   type RequestStatus,
 } from '../../shared/schema';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
+import { EditableItems } from '../components/EditableItems';
 import { ResendTelegramButton } from '../components/ResendTelegramButton';
 import { RoleManagerModal } from '../components/RoleManagerModal';
 import { SettingsMenu } from '../components/SettingsMenu';
@@ -1210,12 +1211,17 @@ export function AdminPage() {
                   </div>
 
                   {/* Danh sách hàng hóa */}
-                  <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                      Tên hàng hóa
-                    </h3>
+                  <EditableItems
+                    key={detailRequest.id}
+                    request={detailRequest}
+                    canEdit={isAdmin}
+                    onSaved={(updated) => {
+                      setDetailRequest(updated);
+                      fetchRequests({ silent: true });
+                    }}
+                  >
                     <RequestItems request={detailRequest} />
-                  </div>
+                  </EditableItems>
 
                   {detailRequest.note_text && (
                     <div>

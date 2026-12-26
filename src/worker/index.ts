@@ -29,6 +29,7 @@ import {
   SHIPPING_LABEL_KIND,
   STATUS_LABELS,
   TRACKING_CODE_REQUIRED_MESSAGE,
+  updateItemsSchema,
   updateRequestSchema,
   telegramBotSchema,
   telegramGroupSchema,
@@ -687,6 +688,32 @@ app.post('/api/admin/requests/:id/resend-telegram', requireAdminRole, async (c) 
       ? `nhóm ${request.department}`
       : `nhóm chung (nhóm ${request.department} chưa cài hoặc bị lỗi)`,
   });
+});
+
+// Tách khỏi PATCH bên dưới vì Kho cũng dùng PATCH, còn hàng hóa chỉ Admin được sửa
+app.put('/api/admin/requests/:id/items', requireAdminRole, async (c) => {
+  const id = c.req.param('id');
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Dữ liệu JSON không hợp lệ' }, 400);
+  }
+  const parsed = updateItemsSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Hàng hóa không hợp lệ' }, 400);
+  }
+
+  const { items } = parsed.data;
+  const updated = await c.env.DB.prepare(
+    'UPDATE packing_requests SET items_text = ?, items_json = ?, updated_at = ? WHERE id = ? RETURNING *'
+  )
+    .bind(formatItemsText(items), JSON.stringify(items), new Date().toISOString(), id)
+    .first<PackingRequestRecord>();
+  if (!updated) {
+    return c.json({ error: 'Không tìm thấy phiếu yêu cầu' }, 404);
+  }
+  return c.json(toVisibleRecord(c.get('user'), updated));
 });
 
 // Chỉ Admin hoặc Kho mới được cập nhật trạng thái & mã vận đơn

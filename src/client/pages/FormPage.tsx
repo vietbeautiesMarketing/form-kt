@@ -35,7 +35,7 @@ import {
 } from '../../shared/schema';
 import { BrandHeader } from '../components/BrandHeader';
 import { GoogleLoginCard } from '../components/GoogleLoginCard';
-import { EMPTY_ITEM_ROW, ItemRowsInput, type ItemRow } from '../components/ItemRowsInput';
+import { EMPTY_ITEM_ROW, ItemRowsInput, toRequestItems, type ItemRow } from '../components/ItemRowsInput';
 import { compressImageIfNeeded } from '../utils/imageCompress';
 import { formatDigitsWithDots } from '../utils/number';
 
@@ -338,10 +338,7 @@ export function FormPage() {
       customerName: form.customerName,
       customerPhone: form.customerPhone,
       shippingAddress: form.shippingAddress,
-      items: form.items.map((row) => ({
-        name: row.name,
-        quantity: row.quantity === '' ? Number.NaN : Number(row.quantity),
-      })),
+      items: toRequestItems(form.items),
       codAmount,
       desiredDeliveryDate: form.desiredDeliveryDate,
       noteText,

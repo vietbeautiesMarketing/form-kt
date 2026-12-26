@@ -9,6 +9,14 @@ export interface ItemRow {
 
 export const EMPTY_ITEM_ROW: ItemRow = { name: '', quantity: '1' };
 
+/** Ô số lượng trống thành NaN để schema báo lỗi đúng ô. */
+export function toRequestItems(rows: ItemRow[]) {
+  return rows.map((row) => ({
+    name: row.name,
+    quantity: row.quantity === '' ? Number.NaN : Number(row.quantity),
+  }));
+}
+
 interface ItemRowsInputProps {
   rows: ItemRow[];
   onChange: (rows: ItemRow[]) => void;

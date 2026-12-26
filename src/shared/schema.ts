@@ -76,6 +76,15 @@ export const requestItemSchema = z.object({
 
 export type RequestItem = z.infer<typeof requestItemSchema>;
 
+export const requestItemsSchema = z
+  .array(requestItemSchema, {
+    required_error: 'Form đã có bản mới, vui lòng tải lại trang rồi gửi lại',
+  })
+  .min(1, 'Vui lòng nhập ít nhất 1 hàng hóa')
+  .max(MAX_ITEMS, `Tối đa ${MAX_ITEMS} dòng hàng hóa`);
+
+export const updateItemsSchema = z.object({ items: requestItemsSchema });
+
 export function formatItemsText(items: RequestItem[]): string {
   return items.map((item) => `${item.name} x${item.quantity}`).join('\n');
 }
@@ -131,12 +140,7 @@ const commonRequestSchema = z.object({
   department: z.enum(DEPARTMENTS, {
     errorMap: () => ({ message: 'Vui lòng chọn Phòng ban' }),
   }),
-  items: z
-    .array(requestItemSchema, {
-      required_error: 'Form đã có bản mới, vui lòng tải lại trang rồi gửi lại',
-    })
-    .min(1, 'Vui lòng nhập ít nhất 1 hàng hóa')
-    .max(MAX_ITEMS, `Tối đa ${MAX_ITEMS} dòng hàng hóa`),
+  items: requestItemsSchema,
   desiredDeliveryDate: z
     .string()
     .trim()
